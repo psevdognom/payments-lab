@@ -1,45 +1,81 @@
-<!doctype html>
-<html lang="ru">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Платёжная лаборатория</title>
-<style>
-:root{color-scheme:light;--ink:#192f2c;--muted:#506661;--line:#c8d7cf;--green:#00644f}
-*{box-sizing:border-box}body{margin:0;background:#eff3ed;color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif}
-header{background:#143f37;color:white;padding:1.3rem max(5vw,1rem);display:flex;align-items:center;justify-content:space-between}
-header strong{font:600 1.15rem 'IBM Plex Mono',monospace}header span{color:#c9dfd5}
-main{max-width:1180px;margin:2.5rem auto;padding:0 1.2rem}h1{font-size:clamp(2rem,4vw,3.4rem);line-height:1.06;letter-spacing:-.045em;margin:.5rem 0 1.5rem}
-h2{font-size:1.23rem;margin:0 0 1rem}section{border:1px solid var(--line);background:#fff;border-radius:14px;padding:1.4rem}
-.grid{display:grid;grid-template-columns:minmax(270px,1fr) minmax(0,2fr);gap:1rem}.list{margin-top:1rem}.scroll{overflow:auto}
-label{display:block;font-weight:600;margin:.65rem 0 .25rem}input,select,button{font:inherit;border:1px solid #9eb3aa;border-radius:6px;padding:.55rem .7rem}
-input,select{width:100%;color:var(--ink);background:white}.pair{display:grid;grid-template-columns:2fr 1fr;gap:.6rem}
-button{cursor:pointer;color:var(--green);background:#f4f8f3}button:hover{background:#e0ede3}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #dfa72d}
-.primary{background:var(--green);color:white;border-color:var(--green);margin-top:1rem}.primary:hover{background:#004c3c}.key{display:flex;gap:4px}.key input{font: .85rem monospace;min-width:0}
-#message,.muted{color:var(--muted)}#message{margin:.5rem 0 0}#message:empty{display:none}
-ol{padding-left:1.5rem}li{padding:.3rem 0}.tag{background:#e4efe7;color:#24483d;padding:.2rem .6rem;border-radius:99px;font-size:.85rem}
-td,th{text-align:left;padding:.55rem;border-bottom:1px solid var(--line);white-space:nowrap}th{color:var(--muted);font-size:.85rem}table{width:100%;border-collapse:collapse}
-.code{font-family:'IBM Plex Mono',monospace;font-size:.85rem}#identifier{overflow-wrap:anywhere}button[hidden]{display:none}@media(max-width:760px){.grid{grid-template-columns:1fr}main{margin:1.4rem auto}header span{font-size:.8rem}}
-</style>
-<header><strong>Payments Lab</strong><span>Локальный стенд · Mock PSP</span></header>
-<main><h1>Управление платежами</h1>
-<div class="grid"><section><h2>Новый платёж</h2>
-<form id="order"><div class="pair"><div><label for="amount">Сумма в копейках / центах</label><input type="number" id="amount" value="12500" min="1" max="1000000000000" required></div>
-<div><label for="currency">Валюта</label><select id="currency"><option>RUB</option><option>EUR</option><option>USD</option></select></div></div>
-<label for="scenario">Сценарий PSP</label><select id="scenario">{% for value,label in scenarios %}<option value="{{ value }}">{{ label }}</option>{% endfor %}</select>
-<label for="key">Ключ идемпотентности</label><div class="key"><input id="key" value="{{ key }}" required maxlength="96"><button type="button" id="newkey">Сменить</button></div>
-<button class="primary">Отправить платёж</button><p role="status" id="message"></p></form></section>
-<section><h2>История платежа</h2><div class="code" id="identifier">Выберите платёж в журнале или создайте новый.</div>
-<p id="summary"></p><ol id="history"></ol><div id="hooks" class="muted"></div><button id="check" hidden>Запросить сверку</button></section></div>
-<section class="list"><h2>Журнал <span class="tag">Всего при открытии · {{ total }}</span></h2>
-<div class="scroll"><table><thead><tr><th>ID</th><th>Сумма</th><th>Сценарий</th><th>Статус</th><th>Попытки / сверки</th></tr></thead><tbody id="rows">
-{% for row in rows %}<tr><td><button data-id="{{ row.pk }}">{{ row.pk|stringformat:"s"|slice:":8" }}</button></td><td>{{ row.amount }} {{ row.currency }} × 0,01</td><td>{{ row.get_scenario_display }}</td><td>{{ row.get_state_display }}</td><td>{{ row.charges }} / {{ row.checks }}</td></tr>{% empty %}<tr><td colspan="5">Платежей пока нет</td></tr>{% endfor %}
-</tbody></table></div></section></main>
+{% extends "payments/base.html" %}
+{% load l10n %}
+{% block title %}Платежи · Payments Lab{% endblock %}
+{% block content %}
+  <h1>Управление платежами</h1>
+  <p class="muted">{{ account.display_name }} · {{ account.get_role_display }}</p>
+  <div{% if account.role == 'buyer' %} class="grid"{% endif %}>
+    {% if account.role == 'buyer' %}
+      <section>
+        <h2>Новый платёж</h2>
+        {% if merchants %}
+          <form id="order">
+            <label for="merchant">Мерчант</label>
+            <select id="merchant" required>
+              {% for merchant in merchants %}<option value="{{ merchant.pk|unlocalize }}">{{ merchant.display_name }}</option>{% endfor %}
+            </select>
+            <div class="pair">
+              <div><label for="amount">Сумма в копейках / центах</label><input type="number" id="amount" value="12500" min="1" max="1000000000000" required></div>
+              <div><label for="currency">Валюта</label><select id="currency">{% for currency in currencies %}<option>{{ currency }}</option>{% endfor %}</select></div>
+            </div>
+            <label for="scenario">Сценарий PSP</label>
+            <select id="scenario">
+              {% for value, label in scenarios %}<option value="{{ value }}"{% if value == 'timeout' %} selected{% endif %}>{{ label }}</option>{% endfor %}
+            </select>
+            <label for="key">Ключ идемпотентности</label>
+            <div class="key"><input id="key" value="{{ key }}" required maxlength="96"><button type="button" id="newkey">Сменить</button></div>
+            <button class="primary">Отправить платёж</button>
+          </form>
+        {% else %}
+          <p>Мерчанты пока недоступны.</p>
+        {% endif %}
+      </section>
+    {% endif %}
+    <section>
+      <h2>История платежа</h2>
+      <div class="code" id="identifier">Выберите платёж в журнале.</div>
+      <p id="summary"></p>
+      <ol id="history"></ol>
+      <div id="hooks" class="muted"></div>
+      {% if account.role != 'buyer' %}<button id="check" hidden>Запросить сверку</button>{% endif %}
+    </section>
+  </div>
+  <p role="status" id="message"></p>
+  <section class="list">
+    <h2>Журнал <span class="tag">Всего при открытии · {{ total }}</span></h2>
+    <div class="scroll">
+      <table>
+        <thead><tr><th scope="col">ID</th><th scope="col">{% if account.role == 'buyer' %}Мерчант{% else %}Покупатель{% endif %}</th><th scope="col">Сумма</th><th scope="col">Сценарий</th><th scope="col">Статус</th><th scope="col">Попытки / сверки</th></tr></thead>
+        <tbody id="rows">
+          {% for row in rows %}
+            <tr>
+              <td><button data-id="{{ row.pk }}">{{ row.pk|stringformat:"s"|slice:":8" }}</button></td>
+              <td>{% if account.role == 'buyer' %}{{ row.merchant.display_name }}{% else %}{{ row.buyer.display_name|default:"—" }}{% endif %}</td>
+              <td>{{ row.amount }} {{ row.currency }} × 0,01</td><td>{{ row.get_scenario_display }}</td><td>{{ row.get_state_display }}</td><td>{{ row.charges }} / {{ row.checks }}</td>
+            </tr>
+          {% empty %}
+            <tr><td colspan="6">Платежей пока нет</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+{% endblock %}
+{% block scripts %}
+{{ scenarios|json_script:"scenario-labels" }}
+{{ states|json_script:"state-labels" }}
 <script>
 const byId = id => document.getElementById(id);
 const endpoint = '/api/payments/';
-const names = {pending:'В очереди',processing:'Запрос к PSP',unknown:'Исход неизвестен',succeeded:'Оплачен',declined:'Отклонён',review:'Требует сверки'};
-const scenarios = Object.fromEntries([...byId('scenario').options].map(option => [option.value, option.text]));
+const csrf = document.querySelector('#logout [name=csrfmiddlewaretoken]').value;
+const names = Object.fromEntries(JSON.parse(byId('state-labels').textContent));
+const scenarios = Object.fromEntries(JSON.parse(byId('scenario-labels').textContent));
+const isBuyer = {% if account.role == 'buyer' %}true{% else %}false{% endif %};
+const check = byId('check');
+const order = byId('order');
 let selected = null;
+let refreshing = false;
+let previousItems;
 async function api(url, options) {
   const response = await fetch(url, options);
   const body = await response.json();
@@ -47,53 +83,80 @@ async function api(url, options) {
   return body;
 }
 function showError(error) { byId('message').textContent = error.message; }
+function counterparty(item) {
+  return (isBuyer ? item.merchant : item.buyer)?.display_name || '—';
+}
 async function loadDetail() {
   if (!selected) return;
   const id = selected;
   const item = await api(endpoint + id + '/');
   if (selected !== id) return;
   byId('identifier').textContent = id;
-  byId('summary').textContent = names[item.state] + ' · запросов списания ' + item.charges + ' · сверок ' + item.checks;
+  byId('summary').textContent = counterparty(item) + ' · ' + names[item.state] + ' · запросов списания ' + item.charges + ' · сверок ' + item.checks;
   byId('history').replaceChildren(...item.history.map(entry => {
     const line = document.createElement('li');
     line.textContent = new Date(entry.created).toLocaleTimeString('ru') + ' · ' + entry.reason;
     return line;
   }));
   byId('hooks').textContent = item.webhooks.map(hook => 'Webhook ' + hook.event_id.slice(0,8) + ' · доставок ' + hook.deliveries).join(' / ');
-  byId('check').hidden = !['review','unknown'].includes(item.state);
+  if (check) check.hidden = !['review','unknown'].includes(item.state);
 }
-async function refresh() {
-  const items = await api(endpoint);
-  const rows = items.slice(0,30).map(item => {
+function updateRows(items) {
+  const snapshot = JSON.stringify(items);
+  if (snapshot === previousItems) return;
+  previousItems = snapshot;
+  const focusedId = document.activeElement?.dataset.id;
+  const rows = items.map(item => {
     const row = document.createElement('tr');
     const button = document.createElement('button');
     button.textContent = item.id.slice(0,8);
     button.dataset.id = item.id;
     row.insertCell().append(button);
     const money = new Intl.NumberFormat('ru', {style:'currency',currency:item.currency}).format(item.amount/100);
-    for (const value of [money,scenarios[item.scenario],names[item.state],item.charges+' / '+item.checks]) row.insertCell().textContent = value;
+    for (const value of [counterparty(item),money,scenarios[item.scenario],names[item.state],item.charges+' / '+item.checks]) row.insertCell().textContent = value;
     return row;
   });
-  if (rows.length) byId('rows').replaceChildren(...rows);
-  await loadDetail();
+  if (rows.length) {
+    byId('rows').replaceChildren(...rows);
+  } else {
+    byId('rows').replaceChildren();
+    const cell = byId('rows').insertRow().insertCell();
+    cell.colSpan = 6;
+    cell.textContent = 'Платежей пока нет';
+  }
+  if (focusedId) byId('rows').querySelector(`[data-id="${focusedId}"]`)?.focus();
+}
+async function refresh() {
+  if (refreshing) return;
+  refreshing = true;
+  try {
+    updateRows(await api(endpoint));
+    await loadDetail();
+  } finally {
+    refreshing = false;
+  }
 }
 byId('rows').onclick = event => {
   if (event.target.dataset.id) { selected = event.target.dataset.id; loadDetail().catch(showError); }
 };
-byId('newkey').onclick = () => { byId('key').value = crypto.randomUUID(); };
-byId('order').onsubmit = async event => {
-  event.preventDefault();
-  try {
-    const item = await api(endpoint,{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':byId('key').value},
-      body:JSON.stringify({amount:Number(byId('amount').value),currency:byId('currency').value,scenario:byId('scenario').value})});
-    selected = item.id;
-    byId('message').textContent = 'Принято · ' + item.id.slice(0,8) + '. Для нового платежа смените ключ.';
-    await refresh();
-  } catch(error) { showError(error); }
-};
-byId('check').onclick = async () => {
-  try { await api(endpoint+selected+'/reconcile/',{method:'POST'}); await refresh(); }
+if (order) {
+  byId('newkey').onclick = () => { byId('key').value = crypto.randomUUID(); };
+  order.onsubmit = async event => {
+    event.preventDefault();
+    try {
+      const item = await api(endpoint,{method:'POST',headers:{'Content-Type':'application/json','X-CSRFToken':csrf,'Idempotency-Key':byId('key').value},
+        body:JSON.stringify({amount:Number(byId('amount').value),currency:byId('currency').value,scenario:byId('scenario').value,merchant_id:Number(byId('merchant').value)})});
+      selected = item.id;
+      byId('message').textContent = 'Принято · ' + item.id.slice(0,8) + '. Для нового платежа смените ключ.';
+      await loadDetail();
+      await refresh();
+    } catch(error) { showError(error); }
+  };
+}
+if (check) check.onclick = async () => {
+  try { await api(endpoint+selected+'/reconcile/',{method:'POST',headers:{'X-CSRFToken':csrf}}); await loadDetail(); }
   catch(error) { showError(error); }
 };
 setInterval(() => refresh().catch(showError),2000);
-</script></html>
+</script>
+{% endblock %}

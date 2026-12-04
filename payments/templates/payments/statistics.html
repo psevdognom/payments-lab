@@ -1,0 +1,23 @@
+{% extends "payments/base.html" %}
+{% block title %}Статистика · Payments Lab{% endblock %}
+{% block content %}
+  <h1>Статистика</h1>
+  <p class="muted">{{ account.display_name }} · за всё время</p>
+  <dl class="metrics">
+    <div><dt>Всего платежей</dt><dd>{{ total }}</dd></div>
+    <div><dt>Оплачено</dt><dd>{{ succeeded }}</dd></div>
+    <div><dt>Отклонено</dt><dd>{{ declined }}</dd></div>
+    <div><dt>Доля оплат среди завершённых</dt><dd>{% if success_rate is not None %}{{ success_rate|floatformat:1 }}%{% else %}—{% endif %}</dd></div>
+  </dl>
+  <div class="charts">
+    {% include "payments/breakdown.html" with heading="По статусам" rows=states %}
+    {% include "payments/breakdown.html" with heading="По сценариям PSP" rows=scenarios %}
+  </div>
+  <section class="list">
+    <h2>Сумма успешных платежей</h2>
+    <table>
+      <thead><tr><th scope="col">Валюта</th><th scope="col">Сумма</th></tr></thead>
+      <tbody>{% for currency, amount in amounts %}<tr><th scope="row">{{ currency }}</th><td>{{ amount|floatformat:"2g" }}</td></tr>{% endfor %}</tbody>
+    </table>
+  </section>
+{% endblock %}

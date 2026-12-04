@@ -1,23 +1,35 @@
 from rest_framework import serializers
 
-from .models import Payment, Scenario, State
+from .models import CURRENCIES, Payment, Profile, Role, Scenario, State
 
 
 class Order(serializers.Serializer):
     amount = serializers.IntegerField(min_value=1, max_value=10**12)
-    currency = serializers.ChoiceField(choices=["RUB", "USD", "EUR"])
+    currency = serializers.ChoiceField(choices=CURRENCIES)
     scenario = serializers.ChoiceField(choices=Scenario.values, default=Scenario.SUCCESS)
+    merchant_id = serializers.PrimaryKeyRelatedField(
+        source="merchant", queryset=Profile.objects.filter(role=Role.MERCHANT, user__is_active=True),
+    )
+
+
+class CounterpartyView(serializers.ModelSerializer):
+    class Meta:
+        model = Profile
+        fields = ["id", "display_name"]
 
 
 class PaymentView(serializers.ModelSerializer):
+    buyer = CounterpartyView(read_only=True)
+    merchant = CounterpartyView(read_only=True)
+
     class Meta:
         model = Payment
-        fields = ["id", "amount", "currency", "scenario", "state", "charges", "checks", "created"]
+        fields = ["id", "amount", "currency", "scenario", "state", "charges", "checks", "created", "buyer", "merchant"]
 
 
 class Callback(serializers.Serializer):
     event_id = serializers.UUIDField()
     payment_id = serializers.UUIDField()
     amount = serializers.IntegerField(min_value=1, max_value=10**12)
-    currency = serializers.ChoiceField(choices=["RUB", "USD", "EUR"])
+    currency = serializers.ChoiceField(choices=CURRENCIES)
     state = serializers.ChoiceField(choices=[State.SUCCEEDED, State.DECLINED])

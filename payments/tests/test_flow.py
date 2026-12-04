@@ -8,6 +8,7 @@ from threading import Barrier
 from unittest.mock import patch
 
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.db import connections
 from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
@@ -17,22 +18,34 @@ from rest_framework.test import APIClient
 from payments import services
 from payments.gateway import Result
 from payments.management.commands.relay import publish_one
-from payments.models import Entry, Job, Payment, Receipt, State
+from payments.models import Entry, Job, Payment, Profile, Receipt, Role, State
 from payments.tasks import consume
 
 
-def order(key="order-1"):
-    return services.create_payment(key, 12500, "RUB", "success")[0]
+def account(username, role):
+    user = get_user_model().objects.create_user(username=username, password="lab-test-password")
+    return Profile.objects.create(user=user, display_name=username, role=role)
 
 
 def current(payment, kind):
     return Job.objects.get(payment=payment, done=False, kind=kind)
 
 
-class APIContracts(TestCase):
+class PaymentFixtures(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.buyer = account("buyer", Role.BUYER)
+        cls.merchant = account("merchant", Role.MERCHANT)
+
+    def order(self):
+        return services.create_payment("order-1", 12500, "RUB", "success", buyer=self.buyer, merchant=self.merchant)[0]
+
+
+class APIContracts(PaymentFixtures):
     def setUp(self):
         self.api = APIClient()
-        self.payload = {"amount": 12500, "currency": "RUB", "scenario": "timeout"}
+        self.api.force_login(self.buyer.user)
+        self.payload = {"amount": 12500, "currency": "RUB", "scenario": "timeout", "merchant_id": self.merchant.pk}
 
     def post(self, key="order-1"):
         return self.api.post("/api/payments/", self.payload, format="json", HTTP_IDEMPOTENCY_KEY=key)
@@ -56,7 +69,7 @@ class APIContracts(TestCase):
 
     @patch("payments.views.cache", side_effect=RedisConnectionError())
     def test_panel_without_redis(self, _cache):
-        payment = order()
+        payment = self.order()
         response = self.api.get("/")
         self.assertContains(response, "Управление платежами")
         self.assertContains(response, str(payment.pk))
@@ -70,14 +83,15 @@ class APIContracts(TestCase):
                                 HTTP_X_TIMESTAMP=stamp, HTTP_X_SIGNATURE=signature if valid else "invalid")
 
     def test_webhook_authentication(self):
-        payment, event = order(), uuid.uuid4()
+        self.api.logout()
+        payment, event = self.order(), uuid.uuid4()
         self.assertEqual(self.hook(payment, event, valid=False).status_code, 403)
         self.assertEqual(self.hook(payment, event, age=310).status_code, 403)
         self.assertEqual(self.hook(payment, event, amount=1).status_code, 409)
         self.assertFalse(Receipt.objects.exists())
 
     def test_duplicate_and_conflicting_final(self):
-        payment, event = order(), uuid.uuid4()
+        payment, event = self.order(), uuid.uuid4()
         self.assertFalse(self.hook(payment, event).data["duplicate"])
         self.assertTrue(self.hook(payment, event).data["duplicate"])
         self.assertEqual(self.hook(payment, uuid.uuid4(), state="declined").status_code, 409)
@@ -85,22 +99,22 @@ class APIContracts(TestCase):
         self.assertEqual(payment.entries.filter(state=State.SUCCEEDED).count(), 1)
 
 
-class DurableFlow(TestCase):
+class DurableFlow(PaymentFixtures):
     def test_atomic_creation_rolls_back(self):
         with patch("payments.services.schedule", side_effect=RuntimeError), self.assertRaises(RuntimeError):
-            order()
+            self.order()
         self.assertFalse(Payment.objects.exists())
         self.assertFalse(Entry.objects.exists())
         self.assertFalse(Job.objects.exists())
 
     def test_lost_broker_publish(self):
-        order()
+        self.order()
         with patch("payments.tasks.consume.apply_async", side_effect=OSError), self.assertRaises(OSError):
             publish_one()
         self.assertEqual(Job.objects.filter(done=False, publish_after__lte=timezone.now()).count(), 2)
 
     def test_lost_consumer_after_publish(self):
-        order()
+        self.order()
         with patch("payments.tasks.consume.apply_async") as send:
             self.assertTrue(publish_one())
             job_id = send.call_args.kwargs["args"][0]
@@ -110,7 +124,7 @@ class DurableFlow(TestCase):
             self.assertEqual(sum(call.kwargs["args"] == [job_id] for call in send.call_args_list), 2)
 
     def test_crashed_worker_and_late_response(self):
-        payment = order()
+        payment = self.order()
         first, _ = services.claim(current(payment, "charge").pk)
         recovery = current(payment, "check")
         self.assertIsNone(services.claim(recovery.pk))
@@ -124,13 +138,13 @@ class DurableFlow(TestCase):
         self.assertEqual((payment.state, payment.charges, payment.checks), (State.SUCCEEDED, 1, 1))
 
     def test_rate_limit_respects_delay(self):
-        payment = order()
+        payment = self.order()
         with patch("payments.gateway.contact", return_value=Result("limited", "429", 15)):
             consume.run(current(payment, "charge").pk)
         self.assertGreater((current(payment, "charge").due-timezone.now()).total_seconds(), 14)
 
     def test_retries_stop_and_manual_inspection_is_read_only(self):
-        payment = order()
+        payment = self.order()
         for attempt in range(services.MAX_CHARGES):
             job = current(payment, "charge")
             Job.objects.filter(pk=job.pk).update(due=timezone.now())
@@ -146,7 +160,7 @@ class DurableFlow(TestCase):
         self.assertFalse(Job.objects.filter(payment=payment, done=False, kind="charge").exists())
 
     def test_audit_down_preserves_entry_for_redelivery(self):
-        payment = order()
+        payment = self.order()
         job = current(payment, "audit")
         with patch("payments.tasks.audit_client", side_effect=OSError), self.assertRaises(OSError):
             consume.run(job.pk)
@@ -163,11 +177,13 @@ class DurableFlow(TestCase):
 class ConcurrentCreation(TransactionTestCase):
     def test_two_clients_one_payment_one_command(self):
         barrier = Barrier(2)
+        buyer, merchant = account("buyer", Role.BUYER), account("merchant", Role.MERCHANT)
 
         def submit():
             try:
                 barrier.wait(timeout=5)
-                return order().pk
+                payment, _ = services.create_payment("order-1", 12500, "RUB", "success", buyer=buyer, merchant=merchant)
+                return payment.pk
             finally:
                 connections.close_all()
 

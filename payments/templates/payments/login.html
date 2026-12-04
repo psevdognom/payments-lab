@@ -1,0 +1,13 @@
+{% extends "payments/base.html" %}
+{% block title %}Вход · Payments Lab{% endblock %}
+{% block content %}
+  <h1>Вход в личный кабинет</h1>
+  <section class="narrow">
+    <form method="post">
+      {% csrf_token %}
+      {{ form.as_p }}
+      <input type="hidden" name="next" value="{{ next }}">
+      <button class="primary">Войти</button>
+    </form>
+  </section>
+{% endblock %}

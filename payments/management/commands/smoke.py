@@ -1,11 +1,13 @@
+import os
 import time
 import uuid
+from getpass import getpass
 
 import requests
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
-from payments.models import Scenario
+from payments.models import Profile, Role, Scenario
 from payments.tasks import audit_client
 from payments.views import cache
 
@@ -13,16 +15,31 @@ from payments.views import cache
 class Command(BaseCommand):
     help = "Создаёт шесть тестовых платежей и проверяет весь стек"
 
+    def add_arguments(self, parser):
+        parser.add_argument("--buyer", default="demo-buyer-1")
+        parser.add_argument("--merchant", default="demo-merchant-1")
+
     def handle(self, *args, **options):
         root = "http://web:8000"
         session = requests.Session()
-        panel = session.get(root, timeout=5)
+        try:
+            buyer = Profile.objects.get(user__username=options["buyer"], role=Role.BUYER)
+            merchant = Profile.objects.get(user__username=options["merchant"], role=Role.MERCHANT)
+        except Profile.DoesNotExist as error:
+            raise CommandError("Укажите существующего покупателя и мерчанта") from error
+        password = os.getenv("LAB_SMOKE_PASSWORD") or getpass(f"Пароль {buyer.user.username}: ")
+        login = root + "/login/"
+        session.get(login, timeout=5).raise_for_status()
+        panel = session.post(login, data={
+            "username": buyer.user.username, "password": password, "csrfmiddlewaretoken": session.cookies["csrftoken"],
+        }, timeout=5)
         panel.raise_for_status()
-        if "Управление платежами" not in panel.text or cache().get("lab:payments:total") is None:
-            raise CommandError("Панель или кэш счётчика недоступны")
+        if "Управление платежами" not in panel.text or cache().get(f"lab:payments:total:{buyer.pk}") is None:
+            raise CommandError("Вход покупателя, панель или кэш счётчика недоступны")
+        session.headers["X-CSRFToken"] = session.cookies["csrftoken"]
         payments = {}
         for scenario in Scenario.values:
-            data = dict(amount=12500, currency="RUB", scenario=scenario)
+            data = dict(amount=12500, currency="RUB", scenario=scenario, merchant_id=merchant.pk)
             headers = {"Idempotency-Key": str(uuid.uuid4())}
             url = root + "/api/payments/"
             first = session.post(url, json=data, headers=headers, timeout=5)

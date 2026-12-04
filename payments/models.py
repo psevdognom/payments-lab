@@ -1,5 +1,6 @@
 import uuid
 
+from django.conf import settings
 from django.db import models
 from django.utils import timezone
 
@@ -22,9 +23,30 @@ class State(models.TextChoices):
     REVIEW = "review", "Требует сверки"
 
 
+class Role(models.TextChoices):
+    BUYER = "buyer", "Покупатель"
+    MERCHANT = "merchant", "Мерчант"
+    ARCHIVE = "archive", "Архив стенда"
+
+
+ARCHIVE_USERNAME = "lab-archive"
+CURRENCIES = ("RUB", "USD", "EUR")
+
+
+class Profile(models.Model):
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    display_name = models.CharField(max_length=100)
+    role = models.CharField(max_length=8, choices=Role.choices)
+
+    def __str__(self):
+        return self.display_name
+
+
 class Payment(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    key = models.CharField(max_length=96, unique=True)
+    key = models.CharField(max_length=96)
+    buyer = models.ForeignKey(Profile, null=True, on_delete=models.PROTECT, related_name="purchases")
+    merchant = models.ForeignKey(Profile, on_delete=models.PROTECT, related_name="sales")
     amount = models.PositiveBigIntegerField()
     currency = models.CharField(max_length=3)
     scenario = models.CharField(max_length=16, choices=Scenario.choices)
@@ -35,7 +57,11 @@ class Payment(models.Model):
     created = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        constraints = [models.CheckConstraint(condition=models.Q(amount__gt=0), name="positive_amount")]
+        constraints = [
+            models.CheckConstraint(condition=models.Q(amount__gt=0), name="positive_amount"),
+            models.UniqueConstraint(fields=["buyer", "merchant", "key"], nulls_distinct=False,
+                                    name="payment_buyer_merchant_key"),
+        ]
 
 
 class Entry(models.Model):
