@@ -67,6 +67,13 @@ PSP_URL = os.getenv("PSP_URL", "http://localhost:9000")
 WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "change-this-local-lab-secret")
 MONGO_URL = os.getenv("MONGO_URL", "mongodb://localhost:27017")
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
+CACHES = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.redis.RedisCache",
+        "LOCATION": REDIS_URL,
+        "OPTIONS": {"socket_timeout": 0.25, "socket_connect_timeout": 0.25},
+    },
+}
 LOGGING = {
     "version": 1, "disable_existing_loggers": False,
     "formatters": {"event": {"format": "{asctime} {levelname} {name} {message}", "style": "{"}},

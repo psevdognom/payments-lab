@@ -67,8 +67,8 @@ class APIContracts(PaymentFixtures):
         self.assertEqual(self.post().status_code, 400)
         self.assertFalse(Payment.objects.exists())
 
-    @patch("payments.views.cache", side_effect=RedisConnectionError())
-    def test_panel_without_redis(self, _cache):
+    @patch("payments.views.cache.get", side_effect=RedisConnectionError())
+    def test_panel_without_redis(self, _cache_get):
         payment = self.order()
         response = self.api.get("/")
         self.assertContains(response, "Управление платежами")

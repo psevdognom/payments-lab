@@ -1,0 +1,109 @@
+from decimal import Decimal
+
+from rest_framework.test import APIClient
+
+from payments import services
+from payments.management.commands.seed_demo_payments import demo_orders
+from payments.models import Payment, Role, Scenario, State
+from payments.tests.test_flow import PaymentFixtures, account
+
+
+class AccountAccess(PaymentFixtures):
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.other_buyer = account("other-buyer", Role.BUYER)
+        cls.other_merchant = account("other-merchant", Role.MERCHANT)
+        cls.archive = account("lab-archive", Role.ARCHIVE)
+
+    def test_login_profile_and_logout_with_csrf(self):
+        api = APIClient(enforce_csrf_checks=True)
+        self.assertRedirects(api.get("/profile/"), "/login/?next=/profile/")
+        self.assertEqual(api.get("/api/payments/").status_code, 403)
+        api.get("/login/")
+        result = api.post("/login/", {
+            "username": self.buyer.user.username, "password": "lab-test-password",
+            "csrfmiddlewaretoken": api.cookies["csrftoken"].value,
+        })
+        self.assertRedirects(result, "/")
+        data = {"display_name": "Новое имя"}
+        self.assertEqual(api.post("/profile/", data).status_code, 403)
+        headers = {"HTTP_X_CSRFTOKEN": api.cookies["csrftoken"].value}
+        self.assertRedirects(api.post("/profile/", data, **headers), "/profile/")
+        self.buyer.refresh_from_db()
+        self.assertEqual(self.buyer.display_name, "Новое имя")
+        payload = {"amount": 200, "currency": "RUB", "merchant_id": self.merchant.pk}
+        self.assertEqual(api.post("/api/payments/", payload, format="json", HTTP_IDEMPOTENCY_KEY="csrf").status_code, 403)
+        self.assertEqual(api.post("/api/payments/", payload, format="json", HTTP_IDEMPOTENCY_KEY="csrf", **headers).status_code, 201)
+        self.assertEqual(api.get("/logout/").status_code, 405)
+        self.assertRedirects(api.post("/logout/", **headers), "/login/")
+        self.assertEqual(api.get("/api/payments/").status_code, 403)
+
+    def test_journals_detail_and_reconciliation_are_scoped(self):
+        own = self.order()
+        Payment.objects.filter(pk=own.pk).update(state=State.REVIEW)
+        foreign, _ = services.create_payment("order-1", 12500, "EUR", Scenario.SUCCESS,
+                                             buyer=self.other_buyer, merchant=self.other_merchant)
+        legacy = Payment.objects.create(merchant=self.archive, key="legacy", amount=100, currency="RUB", scenario=Scenario.SUCCESS)
+        detail = f"/api/payments/{own.pk}/"
+        reconcile = detail + "reconcile/"
+        api = APIClient()
+        for viewer, payment in [(self.buyer, own), (self.merchant, own), (self.other_buyer, foreign),
+                                (self.other_merchant, foreign), (self.archive, legacy)]:
+            api.force_login(viewer.user)
+            self.assertEqual([row["id"] for row in api.get("/api/payments/").data], [str(payment.pk)])
+            self.assertEqual(api.get(detail).status_code, 200 if payment == own else 404)
+            if viewer != self.merchant:
+                self.assertEqual(api.post(reconcile).status_code, 403 if viewer == self.buyer else 404)
+        api.force_login(self.merchant.user)
+        self.assertEqual(api.post(reconcile).status_code, 202)
+
+    def test_creation_uses_buyer_session_and_rejects_archive_merchant(self):
+        api = APIClient()
+        url = "/api/payments/"
+        payload = {"amount": 500, "currency": "USD", "merchant_id": self.merchant.pk, "buyer_id": self.other_buyer.pk}
+        headers = {"format": "json", "HTTP_IDEMPOTENCY_KEY": "one"}
+        api.force_login(self.merchant.user)
+        self.assertEqual(api.post(url, payload, **headers).status_code, 403)
+        api.force_login(self.buyer.user)
+        self.assertEqual(api.post(url, {**payload, "merchant_id": self.archive.pk}, **headers).status_code, 400)
+        first = api.post(url, payload, **headers)
+        self.assertEqual((first.status_code, first.data["buyer"]["id"]), (201, self.buyer.pk))
+        self.assertEqual(api.post(url, {**payload, "merchant_id": self.other_merchant.pk}, **headers).status_code, 201)
+        api.force_login(self.other_buyer.user)
+        self.assertEqual(api.post(url, payload, **headers).status_code, 201)
+        self.assertEqual(Payment.objects.count(), 3)
+
+    def test_statistics_use_only_visible_payments_and_sum_by_currency(self):
+        def row(key, currency, amount, state, buyer=self.buyer):
+            Payment.objects.create(key=key, merchant=self.merchant, buyer=buyer, currency=currency,
+                                   amount=amount, state=state, scenario=Scenario.SUCCESS)
+
+        row("rub", "RUB", 503, State.SUCCEEDED)
+        row("usd", "USD", 700, State.SUCCEEDED)
+        row("decline", "USD", 200, State.DECLINED)
+        row("pending", "RUB", 900, State.PENDING)
+        row("foreign", "RUB", 900, State.SUCCEEDED, buyer=self.other_buyer)
+        self.client.force_login(self.buyer.user)
+        response = self.client.get("/statistics/")
+        self.assertContains(response, "Статистика")
+        self.assertEqual(response.context["total"], 4)
+        self.assertEqual(response.context["success_rate"].quantize(Decimal("0.1")), Decimal("66.7"))
+        self.assertEqual(dict(response.context["amounts"]), {"RUB": Decimal("5.03"), "USD": Decimal("7"), "EUR": 0})
+        self.client.force_login(self.merchant.user)
+        self.assertEqual(self.client.get("/statistics/").context["total"], 5)
+        self.client.force_login(self.other_merchant.user)
+        empty = self.client.get("/statistics/")
+        self.assertIsNone(empty.context["success_rate"])
+        self.assertEqual(empty.context["total"], 0)
+
+    def test_demo_orders_cover_all_scenarios_and_pairs(self):
+        from collections import Counter
+
+        buyers = list(range(5))
+        merchants = list(range(5, 7))
+        rows = list(demo_orders(buyers, merchants))
+        self.assertEqual(len({row["key"] for row in rows}), 100)
+        self.assertEqual(Counter(row["scenario"] for row in rows),
+                         {scenario: 20 if scenario == Scenario.DECLINE else 16 for scenario in Scenario.values})
+        self.assertEqual(set(Counter((row["buyer"], row["merchant"]) for row in rows).values()), {10})

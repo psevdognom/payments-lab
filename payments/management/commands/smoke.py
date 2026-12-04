@@ -5,11 +5,11 @@ from getpass import getpass
 
 import requests
 from django.conf import settings
+from django.core.cache import cache
 from django.core.management.base import BaseCommand, CommandError
 
 from payments.models import Profile, Role, Scenario
 from payments.tasks import audit_client
-from payments.views import cache
 
 
 class Command(BaseCommand):
@@ -34,7 +34,7 @@ class Command(BaseCommand):
             "username": buyer.user.username, "password": password, "csrfmiddlewaretoken": session.cookies["csrftoken"],
         }, timeout=5)
         panel.raise_for_status()
-        if "Управление платежами" not in panel.text or cache().get(f"lab:payments:total:{buyer.pk}") is None:
+        if "Управление платежами" not in panel.text or cache.get(f"lab:payments:total:{buyer.pk}") is None:
             raise CommandError("Вход покупателя, панель или кэш счётчика недоступны")
         session.headers["X-CSRFToken"] = session.cookies["csrftoken"]
         payments = {}

@@ -179,6 +179,7 @@ docker compose exec web python manage.py shell -c "import sentry_sdk; print(sent
 ### Тесты и диагностика
 
 ```sh
+docker compose exec -T redis redis-cli PING
 docker compose exec web python manage.py check
 docker compose exec web python manage.py makemigrations --check --dry-run
 docker compose exec web python manage.py test -v 2

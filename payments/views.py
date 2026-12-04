@@ -5,37 +5,33 @@ import re
 import time
 import uuid
 from decimal import Decimal
-from functools import lru_cache
 
 from django.conf import settings
 from django.contrib.auth.decorators import login_required
+from django.core.cache import cache
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import InvalidPage, Paginator
 from django.db.models import Count, Sum
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
+from django.utils.decorators import method_decorator
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_http_methods
-from redis import Redis
 from redis.exceptions import RedisError
-from rest_framework.decorators import api_view, authentication_classes, permission_classes
 from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from . import diagnostics, services
 from .forms import ProfileForm, StatisticsFilter
 from .models import CURRENCIES, Payment, Profile, Role, Scenario, State
 from .permissions import is_lab_admin
 from .serializers import Callback, Order, PaymentView
+from .throttles import MerchantThrottle
 
 log = logging.getLogger("payments.panel")
 PAYMENTS_PAGE_SIZE = 100
-
-
-@lru_cache(maxsize=1)
-def cache():
-    return Redis.from_url(settings.REDIS_URL, socket_timeout=0.25, socket_connect_timeout=0.25)
 
 
 class HasPaymentAccess(BasePermission):
@@ -70,15 +66,19 @@ def payment_page(rows, number):
 def recent_count(account, rows):
     key = f"lab:payments:total:{account.pk}"
     try:
-        value = cache().get(key)
-        if value is not None:
-            return int(value)
-        total = rows.count()
-        cache().setex(key, 5, total)
-        return total
+        value = cache.get(key)
     except RedisError:
         log.warning("redis_unavailable action=panel_count")
         return rows.count()
+    if value is not None:
+        return value
+
+    total = rows.count()
+    try:
+        cache.set(key, total, timeout=5)
+    except RedisError:
+        log.warning("redis_unavailable action=panel_count")
+    return total
 
 
 @never_cache
@@ -170,78 +170,93 @@ def payment_diagnostics(request, payment_id):
     })
 
 
-@never_cache
-@api_view(["GET", "POST"])
-@permission_classes([HasPaymentAccess])
-def payments(request):
-    administrator = is_lab_admin(request.user)
-    if request.method == "GET":
+@method_decorator(never_cache, name="dispatch")
+class PaymentsAPIView(APIView):
+    name = "Payments"
+    http_method_names = ["get", "post", "options"]
+    permission_classes = [HasPaymentAccess]
+
+    def get(self, request):
         rows = ordered_payments(visible_payments(request.user))
-        rows = payment_page(rows, request.query_params.get("page", 1)).object_list if administrator else rows[:PAYMENTS_PAGE_SIZE]
+        if is_lab_admin(request.user):
+            rows = payment_page(rows, request.query_params.get("page", 1)).object_list
+        else:
+            rows = rows[:PAYMENTS_PAGE_SIZE]
         return Response(PaymentView(rows, many=True).data)
-    if administrator or request.user.profile.role != Role.BUYER:
-        return Response({"detail": "Создание платежа доступно покупателю"}, status=403)
-    key = request.headers.get("Idempotency-Key", "")
-    if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,96}", key):
-        return Response({"detail": "Нужен Idempotency-Key из 1–96 символов A–Z, a–z, 0–9, _, ., :, -"}, status=400)
-    form = Order(data=request.data)
-    form.is_valid(raise_exception=True)
-    try:
-        payment, created = services.create_payment(key, buyer=request.user.profile, **form.validated_data)
-    except services.Conflict as error:
-        return Response({"detail": str(error)}, status=409)
-    return Response(PaymentView(payment).data, status=201 if created else 200)
+
+    def post(self, request):
+        if is_lab_admin(request.user) or request.user.profile.role != Role.BUYER:
+            return Response({"detail": "Создание платежа доступно покупателю"}, status=403)
+        key = request.headers.get("Idempotency-Key", "")
+        if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,96}", key):
+            return Response({"detail": "Нужен Idempotency-Key из 1–96 символов A–Z, a–z, 0–9, _, ., :, -"}, status=400)
+        form = Order(data=request.data)
+        form.is_valid(raise_exception=True)
+        try:
+            payment, created = services.create_payment(key, buyer=request.user.profile, **form.validated_data)
+        except services.Conflict as error:
+            return Response({"detail": str(error)}, status=409)
+        return Response(PaymentView(payment).data, status=201 if created else 200)
 
 
-@never_cache
-@api_view(["GET"])
-@permission_classes([HasPaymentAccess])
-def detail(request, payment_id):
-    payment = get_object_or_404(visible_payments(request.user).select_related("buyer", "merchant"), pk=payment_id)
-    data = PaymentView(payment).data
-    data["history"] = list(payment.entries.order_by("id").values("state", "reason", "created"))
-    data["webhooks"] = list(payment.receipt_set.order_by("created").values("event_id", "deliveries"))
-    if is_lab_admin(request.user):
-        data["diagnostics_url"] = reverse("payment_diagnostics", args=[payment.pk])
-    return Response(data)
+@method_decorator(never_cache, name="dispatch")
+class PaymentDetailAPIView(APIView):
+    name = "Detail"
+    http_method_names = ["get", "options"]
+    permission_classes = [HasPaymentAccess]
+
+    def get(self, request, payment_id):
+        payment = get_object_or_404(visible_payments(request.user).select_related("buyer", "merchant"), pk=payment_id)
+        data = PaymentView(payment).data
+        data["history"] = list(payment.entries.order_by("id").values("state", "reason", "created"))
+        data["webhooks"] = list(payment.receipt_set.order_by("created").values("event_id", "deliveries"))
+        if is_lab_admin(request.user):
+            data["diagnostics_url"] = reverse("payment_diagnostics", args=[payment.pk])
+        return Response(data)
 
 
-@never_cache
-@api_view(["POST"])
-@permission_classes([HasPaymentAccess])
-def reconcile(request, payment_id):
-    if is_lab_admin(request.user):
-        return Response({"detail": "Сверка доступна мерчанту"}, status=403)
-    account = request.user.profile
-    get_object_or_404(payments_for_profile(account), pk=payment_id)
-    if account.role == Role.BUYER:
-        return Response({"detail": "Сверка доступна мерчанту"}, status=403)
-    try:
-        services.reconcile(payment_id)
-    except services.Conflict as error:
-        return Response({"detail": str(error)}, status=409)
-    return Response({"detail": "Сверка поставлена в очередь"}, status=202)
+@method_decorator(never_cache, name="dispatch")
+class PaymentReconcileAPIView(APIView):
+    name = "Reconcile"
+    http_method_names = ["post", "options"]
+    permission_classes = [HasPaymentAccess]
+
+    def post(self, request, payment_id):
+        if is_lab_admin(request.user):
+            return Response({"detail": "Сверка доступна мерчанту"}, status=403)
+        account = request.user.profile
+        get_object_or_404(payments_for_profile(account), pk=payment_id)
+        if account.role == Role.BUYER:
+            return Response({"detail": "Сверка доступна мерчанту"}, status=403)
+        try:
+            services.reconcile(payment_id)
+        except services.Conflict as error:
+            return Response({"detail": str(error)}, status=409)
+        return Response({"detail": "Сверка поставлена в очередь"}, status=202)
 
 
-@api_view(["POST"])
-@authentication_classes([])
-def webhook(request):
-    stamp = request.headers.get("X-Timestamp", "")
-    if not re.fullmatch(r"[0-9]{1,12}", stamp) or abs(time.time() - int(stamp)) > 300:
-        return Response(status=403)
-    expected = hmac.new(settings.WEBHOOK_SECRET.encode(), stamp.encode() + b"." + request.body, hashlib.sha256)
-    if not hmac.compare_digest(expected.hexdigest().encode(), request.headers.get("X-Signature", "").encode()):
-        return Response(status=403)
-    form = Callback(data=request.data)
-    form.is_valid(raise_exception=True)
-    try:
-        fresh = services.accept_event(form.validated_data)
-    except Payment.DoesNotExist:
-        return Response(status=404)
-    except services.Conflict as error:
-        log.warning("webhook_conflict event=%s reason=%s", form.validated_data["event_id"], error)
-        return Response({"detail": str(error)}, status=409)
-    return Response({"duplicate": not fresh})
+class PSPWebhookAPIView(APIView):
+    name = "Webhook"
+    http_method_names = ["post", "options"]
+    authentication_classes = []
+
+    def post(self, request):
+        stamp = request.headers.get("X-Timestamp", "")
+        if not re.fullmatch(r"[0-9]{1,12}", stamp) or abs(time.time() - int(stamp)) > 300:
+            return Response(status=403)
+        expected = hmac.new(settings.WEBHOOK_SECRET.encode(), stamp.encode() + b"." + request.body, hashlib.sha256)
+        if not hmac.compare_digest(expected.hexdigest().encode(), request.headers.get("X-Signature", "").encode()):
+            return Response(status=403)
+        form = Callback(data=request.data)
+        form.is_valid(raise_exception=True)
+        try:
+            fresh = services.accept_event(form.validated_data)
+        except Payment.DoesNotExist:
+            return Response(status=404)
+        except services.Conflict as error:
+            log.warning("webhook_conflict event=%s reason=%s", form.validated_data["event_id"], error)
+            return Response({"detail": str(error)}, status=409)
+        return Response({"duplicate": not fresh})
 
 
 def health(request):
