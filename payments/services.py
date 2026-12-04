@@ -9,6 +9,12 @@ from .models import Entry, Job, Payment, Receipt, State
 
 log = logging.getLogger("payments.flow")
 FINAL = {State.SUCCEEDED, State.DECLINED}
+ALLOWED_TRANSITIONS = {
+    State.PENDING: FINAL | {State.PENDING, State.PROCESSING},
+    State.PROCESSING: FINAL | {State.PENDING, State.UNKNOWN, State.REVIEW},
+    State.UNKNOWN: FINAL | {State.PENDING, State.UNKNOWN, State.REVIEW},
+    State.REVIEW: FINAL | {State.UNKNOWN},
+}
 MAX_CHARGES = 4
 MAX_CHECKS = 6
 RECOVERY_SECONDS = 12
@@ -18,7 +24,18 @@ class Conflict(Exception):
     pass
 
 
+def _validate_transition(payment, state):
+    if state in ALLOWED_TRANSITIONS.get(payment.state, ()):
+        return
+    log.error("invalid_payment_transition payment=%s generation=%s from_state=%s to_state=%s",
+              payment.pk, payment.generation, payment.state, state)
+    if payment.state in FINAL:
+        raise Conflict("Противоречащий финальный статус")
+    raise Conflict(f"Недопустимый переход платежа из {payment.state} в {state}")
+
+
 def record(payment, state, reason):
+    _validate_transition(payment, state)
     payment.state = state
     payment.save()
     entry = Entry.objects.create(payment=payment, state=state, reason=reason)
@@ -72,7 +89,11 @@ def claim(job_id):
 @transaction.atomic
 def finish(payment_id, generation, action, result):
     payment = Payment.objects.select_for_update().get(pk=payment_id)
-    if payment.generation != generation or payment.state in FINAL:
+    if payment.state in FINAL:
+        if result.outcome in FINAL and result.outcome != payment.state:
+            _validate_transition(payment, result.outcome)
+        return
+    if payment.generation != generation:
         return
     invalidate(payment)
     if result.outcome in FINAL:
@@ -129,9 +150,10 @@ def accept_event(data):
         receipt.deliveries += 1
         receipt.save(update_fields=["deliveries"])
         return False
-    if payment.state in FINAL and payment.state != data["state"]:
-        raise Conflict("Противоречащий финальный статус")
-    if payment.state not in FINAL:
+    if payment.state in FINAL:
+        if payment.state != data["state"]:
+            _validate_transition(payment, data["state"])
+    else:
         invalidate(payment)
         record(payment, data["state"], "Подтверждение webhook")
     return True
