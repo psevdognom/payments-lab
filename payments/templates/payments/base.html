@@ -26,17 +26,23 @@
     .metrics div{background:white;border:1px solid var(--line);border-radius:14px;padding:1rem 1.2rem}.metrics dd{margin:0;font-size:1.7rem;font-weight:650}
     .charts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem}.charts th{white-space:normal}.charts meter{width:100%;min-width:2rem;accent-color:var(--green)}
     dl.account{display:grid;grid-template-columns:max-content 1fr;gap:.5rem 1rem}dl.account dd{margin:0;overflow-wrap:anywhere}
+    .pagination{display:flex;align-items:center;gap:1rem;flex-wrap:wrap;margin-top:1rem}.pagination a{color:var(--green);padding:0}
+    .filter{display:flex;align-items:end;gap:.75rem;flex-wrap:wrap;margin-bottom:1rem}
     @media(max-width:760px){.grid,.charts{grid-template-columns:1fr}main{margin:1.4rem auto}header span{font-size:.85rem}}
   </style>
 </head>
 <body>
   <header>
     <strong>Payments Lab</strong>
-    {% if account %}
-      <nav aria-label="Личный кабинет">
+    {% if account or administrator %}
+      <nav aria-label="Основная навигация">
         <a href="{% url 'panel' %}"{% if request.resolver_match.url_name == 'panel' %} aria-current="page"{% endif %}>Платежи</a>
         <a href="{% url 'statistics' %}"{% if request.resolver_match.url_name == 'statistics' %} aria-current="page"{% endif %}>Статистика</a>
-        <a href="{% url 'profile' %}"{% if request.resolver_match.url_name == 'profile' %} aria-current="page"{% endif %}>Профиль</a>
+        {% if administrator %}
+          <a href="{% url 'admin:index' %}">Админка Django</a>
+        {% else %}
+          <a href="{% url 'profile' %}"{% if request.resolver_match.url_name == 'profile' %} aria-current="page"{% endif %}>Профиль</a>
+        {% endif %}
         <form action="{% url 'logout' %}" method="post" id="logout">{% csrf_token %}<button>Выйти</button></form>
       </nav>
     {% else %}

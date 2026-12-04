@@ -9,9 +9,12 @@ from functools import lru_cache
 
 from django.conf import settings
 from django.contrib.auth.decorators import login_required
+from django.core.exceptions import PermissionDenied
+from django.core.paginator import InvalidPage, Paginator
 from django.db.models import Count, Sum
-from django.http import JsonResponse
+from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_http_methods
 from redis import Redis
@@ -20,12 +23,14 @@ from rest_framework.decorators import api_view, authentication_classes, permissi
 from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 
-from . import services
-from .forms import ProfileForm
+from . import diagnostics, services
+from .forms import ProfileForm, StatisticsFilter
 from .models import CURRENCIES, Payment, Profile, Role, Scenario, State
+from .permissions import is_lab_admin
 from .serializers import Callback, Order, PaymentView
 
 log = logging.getLogger("payments.panel")
+PAYMENTS_PAGE_SIZE = 100
 
 
 @lru_cache(maxsize=1)
@@ -33,15 +38,33 @@ def cache():
     return Redis.from_url(settings.REDIS_URL, socket_timeout=0.25, socket_connect_timeout=0.25)
 
 
-class HasProfile(BasePermission):
+class HasPaymentAccess(BasePermission):
     def has_permission(self, request, view):
-        return request.user is not None and hasattr(request.user, "profile")
+        user = request.user
+        return is_lab_admin(user) or (user is not None and hasattr(user, "profile"))
 
 
-def visible_payments(account):
+def payments_for_profile(account):
     if account.role == Role.BUYER:
         return Payment.objects.filter(buyer=account)
     return Payment.objects.filter(merchant=account)
+
+
+def visible_payments(user):
+    if is_lab_admin(user):
+        return Payment.objects.all()
+    return payments_for_profile(user.profile)
+
+
+def ordered_payments(rows):
+    return rows.select_related("buyer", "merchant").order_by("-created", "-pk")
+
+
+def payment_page(rows, number):
+    try:
+        return Paginator(rows, PAYMENTS_PAGE_SIZE).page(number)
+    except InvalidPage as error:
+        raise Http404("Страница платежей не найдена") from error
 
 
 def recent_count(account, rows):
@@ -62,14 +85,18 @@ def recent_count(account, rows):
 @login_required
 @require_GET
 def panel(request):
-    account = get_object_or_404(Profile, user=request.user)
-    rows = visible_payments(account)
+    administrator = is_lab_admin(request.user)
+    account = None if administrator else get_object_or_404(Profile, user=request.user)
+    rows = visible_payments(request.user)
+    page = payment_page(ordered_payments(rows), request.GET.get("page", 1)) if administrator else None
     return render(request, "payments/panel.html", {
-        "account": account, "rows": rows.select_related("buyer", "merchant").order_by("-created", "-pk")[:100],
-        "total": recent_count(account, rows), "scenarios": Scenario.choices, "states": State.choices,
+        "account": account, "administrator": administrator, "page": page,
+        "rows": page.object_list if administrator else ordered_payments(rows)[:PAYMENTS_PAGE_SIZE],
+        "total": page.paginator.count if administrator else recent_count(account, rows),
+        "scenarios": Scenario.choices, "states": State.choices,
         "currencies": CURRENCIES, "key": uuid.uuid4(),
         "merchants": Profile.objects.filter(role=Role.MERCHANT, user__is_active=True).order_by("display_name", "pk")
-        if account.role == Role.BUYER else (),
+        if account and account.role == Role.BUYER else (),
     })
 
 
@@ -98,8 +125,16 @@ def breakdown(rows, field, choices):
 @login_required
 @require_GET
 def statistics(request):
-    account = get_object_or_404(Profile, user=request.user)
-    rows = visible_payments(account)
+    administrator = is_lab_admin(request.user)
+    account = None if administrator else get_object_or_404(Profile, user=request.user)
+    if not administrator and "profile" in request.GET:
+        raise PermissionDenied
+    filters = StatisticsFilter(request.GET) if administrator else None
+    context = {"account": account, "administrator": administrator, "filters": filters}
+    if administrator and not filters.is_valid():
+        return render(request, "payments/statistics.html", context, status=400)
+    selected_profile = filters.cleaned_data["profile"] if administrator else account
+    rows = payments_for_profile(selected_profile) if selected_profile is not None else Payment.objects.all()
     states = breakdown(rows, "state", State.choices)
     state_counts = dict(states)
     succeeded = state_counts[State.SUCCEEDED.label]
@@ -110,7 +145,8 @@ def statistics(request):
         for row in rows.filter(state=State.SUCCEEDED).order_by().values("currency").annotate(amount=Sum("amount"))
     }
     return render(request, "payments/statistics.html", {
-        "account": account, "total": sum(state_counts.values()), "succeeded": succeeded, "declined": declined,
+        **context, "selected_profile": selected_profile,
+        "total": sum(state_counts.values()), "succeeded": succeeded, "declined": declined,
         "success_rate": Decimal(succeeded) * 100 / finalized if finalized else None,
         "states": states, "scenarios": breakdown(rows, "scenario", Scenario.choices),
         "amounts": [(currency, Decimal(amounts.get(currency, 0)).scaleb(-2)) for currency in CURRENCIES],
@@ -118,14 +154,32 @@ def statistics(request):
 
 
 @never_cache
+@login_required
+@require_GET
+def payment_diagnostics(request, payment_id):
+    if not is_lab_admin(request.user):
+        raise PermissionDenied
+    payment = get_object_or_404(Payment.objects.select_related("buyer__user", "merchant__user"), pk=payment_id)
+    psp_status, psp = diagnostics.psp_record(payment.pk)
+    audit_status, audit = diagnostics.audit_records(payment.pk)
+    return render(request, "payments/diagnostics.html", {
+        "administrator": True, "payment": payment,
+        "entries": payment.entries.order_by("pk"), "receipts": payment.receipt_set.order_by("created", "pk"),
+        "jobs": payment.job_set.order_by("pk"), "psp_status": psp_status, "psp": psp,
+        "audit_status": audit_status, "audit": audit,
+    })
+
+
+@never_cache
 @api_view(["GET", "POST"])
-@permission_classes([HasProfile])
+@permission_classes([HasPaymentAccess])
 def payments(request):
-    account = request.user.profile
+    administrator = is_lab_admin(request.user)
     if request.method == "GET":
-        rows = visible_payments(account).select_related("buyer", "merchant").order_by("-created", "-pk")[:100]
+        rows = ordered_payments(visible_payments(request.user))
+        rows = payment_page(rows, request.query_params.get("page", 1)).object_list if administrator else rows[:PAYMENTS_PAGE_SIZE]
         return Response(PaymentView(rows, many=True).data)
-    if account.role != Role.BUYER:
+    if administrator or request.user.profile.role != Role.BUYER:
         return Response({"detail": "Создание платежа доступно покупателю"}, status=403)
     key = request.headers.get("Idempotency-Key", "")
     if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,96}", key):
@@ -133,7 +187,7 @@ def payments(request):
     form = Order(data=request.data)
     form.is_valid(raise_exception=True)
     try:
-        payment, created = services.create_payment(key, buyer=account, **form.validated_data)
+        payment, created = services.create_payment(key, buyer=request.user.profile, **form.validated_data)
     except services.Conflict as error:
         return Response({"detail": str(error)}, status=409)
     return Response(PaymentView(payment).data, status=201 if created else 200)
@@ -141,21 +195,25 @@ def payments(request):
 
 @never_cache
 @api_view(["GET"])
-@permission_classes([HasProfile])
+@permission_classes([HasPaymentAccess])
 def detail(request, payment_id):
-    payment = get_object_or_404(visible_payments(request.user.profile).select_related("buyer", "merchant"), pk=payment_id)
+    payment = get_object_or_404(visible_payments(request.user).select_related("buyer", "merchant"), pk=payment_id)
     data = PaymentView(payment).data
     data["history"] = list(payment.entries.order_by("id").values("state", "reason", "created"))
     data["webhooks"] = list(payment.receipt_set.order_by("created").values("event_id", "deliveries"))
+    if is_lab_admin(request.user):
+        data["diagnostics_url"] = reverse("payment_diagnostics", args=[payment.pk])
     return Response(data)
 
 
 @never_cache
 @api_view(["POST"])
-@permission_classes([HasProfile])
+@permission_classes([HasPaymentAccess])
 def reconcile(request, payment_id):
+    if is_lab_admin(request.user):
+        return Response({"detail": "Сверка доступна мерчанту"}, status=403)
     account = request.user.profile
-    get_object_or_404(visible_payments(account), pk=payment_id)
+    get_object_or_404(payments_for_profile(account), pk=payment_id)
     if account.role == Role.BUYER:
         return Response({"detail": "Сверка доступна мерчанту"}, status=403)
     try:

@@ -1,0 +1,87 @@
+{% extends "payments/base.html" %}
+{% block title %}Диагностика платежа · Payments Lab{% endblock %}
+{% block content %}
+  <h1>Диагностика платежа</h1>
+  <p class="code" id="identifier">{{ payment.pk }}</p>
+  <div class="charts">
+    <section>
+      <h2>Платёж в PostgreSQL</h2>
+      <dl class="account">
+        <dt>Покупатель</dt><dd>{{ payment.buyer.display_name|default:"—" }}</dd>
+        <dt>Мерчант</dt><dd>{{ payment.merchant.display_name }}</dd>
+        <dt>Сумма</dt><dd>{{ payment.amount }} {{ payment.currency }} × 0,01</dd>
+        <dt>Сценарий</dt><dd>{{ payment.get_scenario_display }}</dd>
+        <dt>Статус</dt><dd>{{ payment.get_state_display }}</dd>
+        <dt>Попытки / сверки</dt><dd>{{ payment.charges }} / {{ payment.checks }}</dd>
+        <dt>Создан</dt><dd>{{ payment.created|date:"d.m.Y H:i:s T" }}</dd>
+        <dt>Ключ идемпотентности</dt><dd class="code">{{ payment.key }}</dd>
+      </dl>
+    </section>
+    <section>
+      <h2>Реестр Mock PSP</h2>
+      {% if psp_status == 'available' %}
+        <dl class="account">
+          <dt>Статус</dt><dd>{{ psp.state }}</dd>
+          <dt>Сценарий</dt><dd>{{ psp.scenario }}</dd>
+          <dt>Сумма</dt><dd>{{ psp.amount }} {{ psp.currency }} × 0,01</dd>
+          <dt>Запросы списания</dt><dd>{{ psp.posts }}</dd>
+          <dt>Списания</dt><dd>{{ psp.debits }}</dd>
+        </dl>
+      {% elif psp_status == 'missing' %}
+        <p>Mock PSP не нашёл завершённую операцию по этому UUID.</p>
+      {% else %}
+        <p>Реестр Mock PSP недоступен.</p>
+      {% endif %}
+    </section>
+  </div>
+  <section class="list">
+    <h2>История статусов</h2>
+    <div class="scroll"><table>
+      <thead><tr><th scope="col">ID записи</th><th scope="col">Статус</th><th scope="col">Причина</th><th scope="col">Время</th></tr></thead>
+      <tbody>
+        {% for entry in entries %}
+          <tr><td>{{ entry.pk }}</td><td>{{ entry.state }}</td><td>{{ entry.reason }}</td><td>{{ entry.created|date:"d.m.Y H:i:s T" }}</td></tr>
+        {% empty %}<tr><td colspan="4">Записей пока нет</td></tr>{% endfor %}
+      </tbody>
+    </table></div>
+  </section>
+  <section class="list">
+    <h2>Аудит MongoDB</h2>
+    {% if audit_status == 'available' %}
+      <div class="scroll"><table>
+        <thead><tr><th scope="col">ID записи</th><th scope="col">Статус</th><th scope="col">Причина</th><th scope="col">Время</th></tr></thead>
+        <tbody>
+          {% for entry in audit %}
+            <tr><td>{{ entry.entry_id }}</td><td>{{ entry.state|default:"—" }}</td><td>{{ entry.reason|default:"—" }}</td><td>{{ entry.created|date:"d.m.Y H:i:s T"|default:"—" }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table></div>
+    {% elif audit_status == 'missing' %}
+      <p>В MongoDB пока нет записей по этому платежу.</p>
+    {% else %}
+      <p>Аудит MongoDB недоступен.</p>
+    {% endif %}
+  </section>
+  <section class="list">
+    <h2>Квитанции webhook</h2>
+    <div class="scroll"><table>
+      <thead><tr><th scope="col">ID события</th><th scope="col">Статус</th><th scope="col">Доставки</th><th scope="col">Первый приём</th></tr></thead>
+      <tbody>
+        {% for receipt in receipts %}
+          <tr><td class="code">{{ receipt.event_id }}</td><td>{{ receipt.state }}</td><td>{{ receipt.deliveries }}</td><td>{{ receipt.created|date:"d.m.Y H:i:s T" }}</td></tr>
+        {% empty %}<tr><td colspan="4">Квитанций пока нет</td></tr>{% endfor %}
+      </tbody>
+    </table></div>
+  </section>
+  <section class="list">
+    <h2>Задания очереди</h2>
+    <div class="scroll"><table>
+      <thead><tr><th scope="col">ID</th><th scope="col">Тип</th><th scope="col">Поколение</th><th scope="col">Выполнено</th><th scope="col">Срок</th><th scope="col">Публикация после</th></tr></thead>
+      <tbody>
+        {% for job in jobs %}
+          <tr><td>{{ job.pk }}</td><td>{{ job.kind }}</td><td>{{ job.generation }}</td><td>{{ job.done|yesno:"Да,Нет" }}</td><td>{{ job.due|date:"d.m.Y H:i:s T" }}</td><td>{{ job.publish_after|date:"d.m.Y H:i:s T" }}</td></tr>
+        {% empty %}<tr><td colspan="6">Заданий пока нет</td></tr>{% endfor %}
+      </tbody>
+    </table></div>
+  </section>
+{% endblock %}

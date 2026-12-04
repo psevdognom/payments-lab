@@ -3,7 +3,7 @@
 {% block title %}Платежи · Payments Lab{% endblock %}
 {% block content %}
   <h1>Управление платежами</h1>
-  <p class="muted">{{ account.display_name }} · {{ account.get_role_display }}</p>
+  <p class="muted">{% if administrator %}{{ request.user.username }} · Администратор{% else %}{{ account.display_name }} · {{ account.get_role_display }}{% endif %}</p>
   <div{% if account.role == 'buyer' %} class="grid"{% endif %}>
     {% if account.role == 'buyer' %}
       <section>
@@ -37,28 +37,43 @@
       <p id="summary"></p>
       <ol id="history"></ol>
       <div id="hooks" class="muted"></div>
-      {% if account.role != 'buyer' %}<button id="check" hidden>Запросить сверку</button>{% endif %}
+      {% if administrator %}
+        <a id="diagnostics" hidden>Открыть диагностику платежа</a>
+      {% elif account.role != 'buyer' %}
+        <button id="check" hidden>Запросить сверку</button>
+      {% endif %}
     </section>
   </div>
   <p role="status" id="message"></p>
   <section class="list">
-    <h2>Журнал <span class="tag">Всего при открытии · {{ total }}</span></h2>
+    <h2>{% if administrator %}Общий журнал <span class="tag">Всего · {{ total }}</span>{% else %}Журнал <span class="tag">Всего при открытии · {{ total }}</span>{% endif %}</h2>
     <div class="scroll">
       <table>
-        <thead><tr><th scope="col">ID</th><th scope="col">{% if account.role == 'buyer' %}Мерчант{% else %}Покупатель{% endif %}</th><th scope="col">Сумма</th><th scope="col">Сценарий</th><th scope="col">Статус</th><th scope="col">Попытки / сверки</th></tr></thead>
+        <thead><tr><th scope="col">ID</th>
+          {% if administrator or account.role != 'buyer' %}<th scope="col">Покупатель</th>{% endif %}
+          {% if administrator or account.role == 'buyer' %}<th scope="col">Мерчант</th>{% endif %}
+          <th scope="col">Сумма</th><th scope="col">Сценарий</th><th scope="col">Статус</th><th scope="col">Попытки / сверки</th></tr></thead>
         <tbody id="rows">
           {% for row in rows %}
             <tr>
               <td><button data-id="{{ row.pk }}">{{ row.pk|stringformat:"s"|slice:":8" }}</button></td>
-              <td>{% if account.role == 'buyer' %}{{ row.merchant.display_name }}{% else %}{{ row.buyer.display_name|default:"—" }}{% endif %}</td>
+              {% if administrator or account.role != 'buyer' %}<td>{{ row.buyer.display_name|default:"—" }}</td>{% endif %}
+              {% if administrator or account.role == 'buyer' %}<td>{{ row.merchant.display_name }}</td>{% endif %}
               <td>{{ row.amount }} {{ row.currency }} × 0,01</td><td>{{ row.get_scenario_display }}</td><td>{{ row.get_state_display }}</td><td>{{ row.charges }} / {{ row.checks }}</td>
             </tr>
           {% empty %}
-            <tr><td colspan="6">Платежей пока нет</td></tr>
+            <tr><td colspan="{% if administrator %}7{% else %}6{% endif %}">Платежей пока нет</td></tr>
           {% endfor %}
         </tbody>
       </table>
     </div>
+    {% if page.has_other_pages %}
+      <nav class="pagination" aria-label="Страницы журнала">
+        {% if page.has_previous %}<a href="?page={{ page.previous_page_number|unlocalize }}">Назад</a>{% endif %}
+        <span>Страница {{ page.number }} из {{ page.paginator.num_pages }}</span>
+        {% if page.has_next %}<a href="?page={{ page.next_page_number|unlocalize }}">Дальше</a>{% endif %}
+      </nav>
+    {% endif %}
   </section>
 {% endblock %}
 {% block scripts %}
@@ -71,7 +86,9 @@ const csrf = document.querySelector('#logout [name=csrfmiddlewaretoken]').value;
 const names = Object.fromEntries(JSON.parse(byId('state-labels').textContent));
 const scenarios = Object.fromEntries(JSON.parse(byId('scenario-labels').textContent));
 const isBuyer = {% if account.role == 'buyer' %}true{% else %}false{% endif %};
+const administrator = {% if administrator %}true{% else %}false{% endif %};
 const check = byId('check');
+const diagnostics = byId('diagnostics');
 const order = byId('order');
 let selected = null;
 let refreshing = false;
@@ -84,6 +101,7 @@ async function api(url, options) {
 }
 function showError(error) { byId('message').textContent = error.message; }
 function counterparty(item) {
+  if (administrator) return (item.buyer?.display_name || '—') + ' → ' + item.merchant.display_name;
   return (isBuyer ? item.merchant : item.buyer)?.display_name || '—';
 }
 async function loadDetail() {
@@ -100,6 +118,10 @@ async function loadDetail() {
   }));
   byId('hooks').textContent = item.webhooks.map(hook => 'Webhook ' + hook.event_id.slice(0,8) + ' · доставок ' + hook.deliveries).join(' / ');
   if (check) check.hidden = !['review','unknown'].includes(item.state);
+  if (diagnostics) {
+    diagnostics.href = item.diagnostics_url;
+    diagnostics.hidden = false;
+  }
 }
 function updateRows(items) {
   const snapshot = JSON.stringify(items);
@@ -137,7 +159,11 @@ async function refresh() {
   }
 }
 byId('rows').onclick = event => {
-  if (event.target.dataset.id) { selected = event.target.dataset.id; loadDetail().catch(showError); }
+  if (event.target.dataset.id) {
+    selected = event.target.dataset.id;
+    if (diagnostics) diagnostics.hidden = true;
+    loadDetail().catch(showError);
+  }
 };
 if (order) {
   byId('newkey').onclick = () => { byId('key').value = crypto.randomUUID(); };
@@ -157,6 +183,6 @@ if (check) check.onclick = async () => {
   try { await api(endpoint+selected+'/reconcile/',{method:'POST',headers:{'X-CSRFToken':csrf}}); await loadDetail(); }
   catch(error) { showError(error); }
 };
-setInterval(() => refresh().catch(showError),2000);
+if (!administrator) setInterval(() => refresh().catch(showError),2000);
 </script>
 {% endblock %}

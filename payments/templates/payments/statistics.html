@@ -2,7 +2,15 @@
 {% block title %}Статистика · Payments Lab{% endblock %}
 {% block content %}
   <h1>Статистика</h1>
-  <p class="muted">{{ account.display_name }} · за всё время</p>
+  {% if administrator %}
+    <form class="filter" method="get">
+      <div>{{ filters.profile.label_tag }}{{ filters.profile }}</div>
+      <button>Показать</button>
+    </form>
+    {{ filters.profile.errors }}
+  {% endif %}
+  {% if not filters.errors %}
+  <p class="muted">{% if selected_profile %}{{ selected_profile.display_name }}{% else %}Все аккаунты{% endif %} · за всё время</p>
   <dl class="metrics">
     <div><dt>Всего платежей</dt><dd>{{ total }}</dd></div>
     <div><dt>Оплачено</dt><dd>{{ succeeded }}</dd></div>
@@ -20,4 +28,5 @@
       <tbody>{% for currency, amount in amounts %}<tr><th scope="row">{{ currency }}</th><td>{{ amount|floatformat:"2g" }}</td></tr>{% endfor %}</tbody>
     </table>
   </section>
+  {% endif %}
 {% endblock %}
