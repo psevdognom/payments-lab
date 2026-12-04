@@ -1,10 +1,17 @@
+from django.conf import settings
 from django.contrib import admin
 from django.contrib.auth.views import LoginView, LogoutView
+from django.contrib.staticfiles.views import serve
 from django.urls import path
+from django.views.decorators.cache import cache_control
+from django.views.decorators.http import require_safe
 
 from payments import views
 
+cached_static = require_safe(cache_control(public=True, max_age=300)(serve))
+
 urlpatterns = [
+    path(f"{settings.STATIC_URL.lstrip('/')}<path:path>", cached_static, {"insecure": True}),
     path("admin/", admin.site.urls),
     path("", views.panel, name="panel"),
     path("login/", LoginView.as_view(template_name="payments/login.html"), name="login"),

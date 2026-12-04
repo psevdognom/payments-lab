@@ -175,6 +175,7 @@ class PaymentsAPIView(APIView):
     name = "Payments"
     http_method_names = ["get", "post", "options"]
     permission_classes = [HasPaymentAccess]
+    throttle_classes = [MerchantThrottle]
 
     def get(self, request):
         rows = ordered_payments(visible_payments(request.user))

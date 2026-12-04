@@ -1,11 +1,15 @@
 from decimal import Decimal
+from unittest.mock import call, patch
 
+from redis.exceptions import ConnectionError as RedisConnectionError
 from rest_framework.test import APIClient
 
+from infrastructure.rate_limit import RateLimitResult
 from payments import services
 from payments.management.commands.seed_demo_payments import demo_orders
 from payments.models import Payment, Role, Scenario, State
 from payments.tests.test_flow import PaymentFixtures, account
+from payments.throttles import MerchantThrottle
 
 
 class AccountAccess(PaymentFixtures):
@@ -39,7 +43,8 @@ class AccountAccess(PaymentFixtures):
         self.assertRedirects(api.post("/logout/", **headers), "/login/")
         self.assertEqual(api.get("/api/payments/").status_code, 403)
 
-    def test_journals_detail_and_reconciliation_are_scoped(self):
+    @patch.object(MerchantThrottle.rate_limiter, "check", return_value=RateLimitResult(True, 100, 99, 0))
+    def test_journals_detail_and_reconciliation_are_scoped(self, _check):
         own = self.order()
         Payment.objects.filter(pk=own.pk).update(state=State.REVIEW)
         foreign, _ = services.create_payment("order-1", 12500, "EUR", Scenario.SUCCESS,
@@ -57,6 +62,45 @@ class AccountAccess(PaymentFixtures):
                 self.assertEqual(api.post(reconcile).status_code, 403 if viewer == self.buyer else 404)
         api.force_login(self.merchant.user)
         self.assertEqual(api.post(reconcile).status_code, 202)
+
+    @patch.object(MerchantThrottle.rate_limiter, "check")
+    def test_merchant_list_reports_rate_limit_and_redis_failure(self, check):
+        check.side_effect = [
+            RateLimitResult(True, 100, 0, 0),
+            RateLimitResult(False, 100, 0, 42),
+            RedisConnectionError(),
+        ]
+        self.client.force_login(self.merchant.user)
+        url = "/api/payments/"
+
+        self.assertEqual(self.client.get(url).status_code, 200)
+        limited = self.client.get(url)
+        self.assertEqual(limited.status_code, 429)
+        self.assertEqual(limited["Retry-After"], "42")
+        self.assertEqual(self.client.get(url).status_code, 503)
+        merchant_check = call(key=f"rate:merchant:{self.merchant.pk}:payments", limit=100, window=60)
+        self.assertEqual(check.call_args_list, [merchant_check] * 3)
+
+    @patch.object(MerchantThrottle.rate_limiter, "check")
+    def test_merchant_list_throttle_scope(self, check):
+        url = "/api/payments/"
+        self.assertEqual(self.client.get(url).status_code, 403)
+        for profile in (self.buyer, self.archive):
+            self.client.force_login(profile.user)
+            self.assertEqual(self.client.get(url).status_code, 200)
+
+        self.client.force_login(self.merchant.user)
+        self.assertEqual(self.client.options(url).status_code, 200)
+        self.assertEqual(self.client.head(url).status_code, 405)
+        self.assertEqual(self.client.post(url).status_code, 403)
+
+        admin = self.merchant.user
+        admin.is_staff = True
+        admin.is_superuser = True
+        admin.save(update_fields=["is_staff", "is_superuser"])
+        self.client.force_login(admin)
+        self.assertEqual(self.client.get(url).status_code, 200)
+        check.assert_not_called()
 
     def test_creation_uses_buyer_session_and_rejects_archive_merchant(self):
         api = APIClient()

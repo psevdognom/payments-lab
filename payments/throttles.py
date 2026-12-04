@@ -4,6 +4,9 @@ from rest_framework.throttling import BaseThrottle
 
 from infrastructure.rate_limit import RateLimitService
 
+from .models import Role
+from .permissions import is_lab_admin
+
 
 class RateLimiterUnavailable(APIException):
     status_code = 503
@@ -14,13 +17,16 @@ class MerchantThrottle(BaseThrottle):
     rate_limiter = RateLimitService()
 
     def allow_request(self, request, view):
-        merchant_id = request.user.merchant_id
+        if request.method != "GET" or is_lab_admin(request.user):
+            return True
 
-        key = f"rate:merchant:{merchant_id}:payments"
+        profile = getattr(request.user, "profile", None)
+        if profile is None or profile.role != Role.MERCHANT:
+            return True
 
         try:
             self.result = self.rate_limiter.check(
-                key=key,
+                key=f"rate:merchant:{profile.pk}:payments",
                 limit=100,
                 window=60,
             )
