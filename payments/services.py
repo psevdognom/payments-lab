@@ -1,0 +1,137 @@
+import logging
+from datetime import timedelta
+
+from django.db import transaction
+from django.utils import timezone
+
+from . import gateway
+from .models import Entry, Job, Payment, Receipt, State
+
+log = logging.getLogger("payments.flow")
+FINAL = {State.SUCCEEDED, State.DECLINED}
+MAX_CHARGES = 4
+MAX_CHECKS = 6
+RECOVERY_SECONDS = 12
+
+
+class Conflict(Exception):
+    pass
+
+
+def record(payment, state, reason):
+    payment.state = state
+    payment.save()
+    entry = Entry.objects.create(payment=payment, state=state, reason=reason)
+    Job.objects.create(payment=payment, kind="audit", entry=entry)
+    log.info("payment=%s generation=%s state=%s reason=%s", payment.pk, payment.generation, state, reason)
+
+
+def schedule(payment, kind, delay=0):
+    due = timezone.now() + timedelta(seconds=delay)
+    Job.objects.create(payment=payment, kind=kind, generation=payment.generation, due=due, publish_after=due)
+
+
+@transaction.atomic
+def create_payment(key, amount, currency, scenario):
+    values = dict(amount=amount, currency=currency, scenario=scenario)
+    payment, created = Payment.objects.get_or_create(key=key, defaults=values)
+    if any(getattr(payment, field) != value for field, value in values.items()):
+        raise Conflict("Этот ключ уже использован с другими параметрами")
+    if created:
+        record(payment, State.PENDING, "Платёж принят")
+        schedule(payment, "charge")
+    return payment, created
+
+
+def invalidate(payment):
+    payment.generation += 1
+    Job.objects.filter(payment=payment, done=False, kind__in=["charge", "check", "inspect"]).update(done=True)
+
+
+@transaction.atomic
+def claim(job_id):
+    pointer = Job.objects.only("payment_id").get(pk=job_id)
+    payment = Payment.objects.select_for_update().get(pk=pointer.payment_id)
+    job = Job.objects.get(pk=job_id)
+    if job.done or job.due > timezone.now() or job.generation != payment.generation:
+        return None
+    invalidate(payment)
+    if job.kind == "charge":
+        payment.charges += 1
+        record(payment, State.PROCESSING, f"Списание · попытка {payment.charges}")
+    else:
+        payment.checks += 1
+        if payment.checks > MAX_CHECKS:
+            record(payment, State.REVIEW, "Исчерпан лимит сверок")
+            return None
+        record(payment, State.UNKNOWN, f"Сверка · попытка {payment.checks}")
+    schedule(payment, "inspect" if job.kind == "inspect" else "check", RECOVERY_SECONDS)
+    return payment, job.kind
+
+
+@transaction.atomic
+def finish(payment_id, generation, action, result):
+    payment = Payment.objects.select_for_update().get(pk=payment_id)
+    if payment.generation != generation or payment.state in FINAL:
+        return
+    invalidate(payment)
+    if result.outcome in FINAL:
+        record(payment, result.outcome, result.reason)
+        return
+    if action == "inspect" or (action != "charge" and payment.checks >= MAX_CHECKS):
+        record(payment, State.REVIEW, result.reason)
+        return
+    retry_charge = result.outcome == "missing" or (action == "charge" and result.outcome == "limited")
+    if retry_charge and payment.charges >= MAX_CHARGES:
+        record(payment, State.REVIEW, "Исчерпан лимит списаний")
+        return
+    attempt = payment.charges if retry_charge else payment.checks
+    delay = max(result.delay, min(30, 2 ** min(attempt, 5)))
+    record(payment, State.PENDING if retry_charge else State.UNKNOWN, result.reason)
+    schedule(payment, "charge" if retry_charge else "check", delay)
+
+
+def execute(job_id):
+    claimed = claim(job_id)
+    if claimed:
+        payment, action = claimed
+        result = gateway.contact(payment, action)
+        finish(payment.pk, payment.generation, action, result)
+
+
+@transaction.atomic
+def reconcile(payment_id):
+    payment = Payment.objects.select_for_update().get(pk=payment_id)
+    if payment.state == State.REVIEW:
+        invalidate(payment)
+        payment.checks = 0
+        record(payment, State.UNKNOWN, "Оператор запросил сверку")
+        schedule(payment, "inspect")
+    elif payment.state == State.UNKNOWN:
+        now = timezone.now()
+        Job.objects.filter(payment=payment, generation=payment.generation, done=False,
+                           kind__in=["check", "inspect"]).update(due=now, publish_after=now)
+    else:
+        raise Conflict("Сверка доступна при неизвестном исходе или ручном разборе")
+
+
+@transaction.atomic
+def accept_event(data):
+    payment = Payment.objects.select_for_update().get(pk=data["payment_id"])
+    if payment.amount != data["amount"] or payment.currency != data["currency"]:
+        raise Conflict("Расхождение реквизитов PSP")
+    receipt, fresh = Receipt.objects.get_or_create(event_id=data["event_id"], defaults={
+        "payment": payment, "state": data["state"],
+    })
+    if receipt.payment_id != payment.pk or receipt.state != data["state"]:
+        raise Conflict("Расхождение содержимого события")
+    if not fresh:
+        receipt.deliveries += 1
+        receipt.save(update_fields=["deliveries"])
+        return False
+    if payment.state in FINAL and payment.state != data["state"]:
+        raise Conflict("Противоречащий финальный статус")
+    if payment.state not in FINAL:
+        invalidate(payment)
+        record(payment, data["state"], "Подтверждение webhook")
+    return True

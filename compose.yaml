@@ -1,0 +1,98 @@
+name: payments-lab
+x-app: &app
+  build: .
+  image: payments-lab:local
+  environment: &env
+    PGHOST: postgres
+    PGDATABASE: payments
+    PGUSER: lab
+    PGPASSWORD: lab-local
+    CELERY_BROKER_URL: amqp://lab:lab-local@rabbit:5672//
+    REDIS_URL: redis://redis:6379/0
+    MONGO_URL: mongodb://mongo:27017
+    PSP_URL: http://psp:9000
+    WEBHOOK_SECRET: ${WEBHOOK_SECRET:-change-this-local-lab-secret}
+    SENTRY_DSN: ${SENTRY_DSN:-}
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: lab
+      POSTGRES_PASSWORD: lab-local
+      POSTGRES_DB: payments
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lab -d payments"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  rabbit:
+    image: rabbitmq:4-alpine
+    hostname: rabbit
+    environment:
+      RABBITMQ_DEFAULT_USER: lab
+      RABBITMQ_DEFAULT_PASS: lab-local
+    volumes:
+      - rabbitdata:/var/lib/rabbitmq
+  redis:
+    image: redis:7-alpine
+  mongo:
+    image: mongo:7
+    volumes:
+      - auditdata:/data/db
+  psp:
+    <<: *app
+    command: python -m mock_psp.server
+    environment:
+      LEDGER_PATH: /ledger/ledger.sqlite3
+      CALLBACK_URL: http://web:8000/api/webhooks/psp/
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-change-this-local-lab-secret}
+    volumes:
+      - ledger:/ledger
+  web:
+    <<: *app
+    command: sh -c "python manage.py migrate --noinput && python manage.py runserver 0.0.0.0:8000 --noreload"
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8000}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/')"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+  worker:
+    <<: *app
+    command: celery -A config worker -Q payments -l INFO -c 2
+    depends_on:
+      web:
+        condition: service_healthy
+      rabbit:
+        condition: service_started
+      psp:
+        condition: service_started
+  audit:
+    <<: *app
+    command: celery -A config worker -Q audit -l INFO -c 1
+    depends_on:
+      web:
+        condition: service_healthy
+      rabbit:
+        condition: service_started
+      mongo:
+        condition: service_started
+  relay:
+    <<: *app
+    command: python manage.py relay
+    depends_on:
+      web:
+        condition: service_healthy
+      rabbit:
+        condition: service_started
+volumes:
+  pgdata:
+  rabbitdata:
+  auditdata:
+  ledger:
