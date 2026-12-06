@@ -70,9 +70,9 @@ class TopUpAPI(PaymentFixtures):
         self.assertEqual(csrf_client.post(URL, self.details, format="json", HTTP_IDEMPOTENCY_KEY="one").status_code, 403)
 
         archive = account("archive", Role.ARCHIVE)
-        admin = get_user_model().objects.create_superuser(username="operator", password="test")
+        staff = get_user_model().objects.create_user(username="staff", is_staff=True)
         detail_url = f"{URL}{self.post().data['id']}/"
-        for user in (self.merchant.user, archive.user, admin):
+        for user in (self.merchant.user, archive.user, staff):
             self.api.force_login(user)
             self.assertEqual(self.post().status_code, 403)
             self.assertEqual(self.api.get(URL).status_code, 403)
@@ -83,6 +83,58 @@ class TopUpAPI(PaymentFixtures):
         self.assertEqual(self.post().status_code, 403)
         self.assertEqual(self.api.get(URL).status_code, 403)
         self.assertRedirects(self.api.get("/topups/"), "/login/?next=/topups/")
+
+    def test_admin_trainer_lists_only_active_buyers(self):
+        admin = get_user_model().objects.create_superuser(username="operator", password="test")
+        inactive = account("inactive", Role.BUYER)
+        inactive.user.is_active = False
+        inactive.user.save(update_fields=["is_active"])
+        self.api.force_login(admin)
+
+        self.assertContains(self.api.get("/"), 'href="/topups/lab/"')
+        self.assertEqual(self.api.get("/topups/").status_code, 403)
+        lab = self.api.get("/topups/lab/")
+        self.assertContains(lab, 'id="topup-buyer"')
+        self.assertEqual(list(lab.context["buyers"]), [self.buyer])
+
+    def test_admin_topups_require_and_use_selected_buyer(self):
+        admin = get_user_model().objects.create_superuser(username="operator", password="test")
+        other = account("other", Role.BUYER)
+        inactive = account("inactive", Role.BUYER)
+        inactive.user.is_active = False
+        inactive.user.save(update_fields=["is_active"])
+        initial = self.post(key="buyer-topup")
+        initial_id = initial.data["id"]
+        initial_detail = f"{URL}{initial_id}/"
+        self.api.force_login(admin)
+
+        for buyer_id in (None, "invalid", inactive.pk, self.merchant.pk):
+            with self.subTest(buyer_id=buyer_id):
+                selection = {} if buyer_id is None else {"buyer_id": buyer_id}
+                self.details = {"amount": 100, "currency": "RUB", **selection}
+                self.assertEqual(self.post().status_code, 400)
+                self.assertEqual(self.api.get(URL, selection).status_code, 400)
+                self.assertEqual(self.api.get(initial_detail, selection).status_code, 400)
+
+        self.details = {"amount": 100, "currency": "RUB", "buyer_id": other.pk, "broker_fault": "verify"}
+        created = self.post(key="admin-topup")
+        self.assertEqual(created.status_code, 201)
+        topup_id = created.data["id"]
+        self.assertEqual(TopUp.objects.get(pk=topup_id).buyer, other)
+        self.assertEqual(self.api.get(URL, {"buyer_id": other.pk}).data, [created.data])
+        self.assertEqual(self.api.get(initial_detail, {"buyer_id": other.pk}).status_code, 404)
+        selected_detail = self.api.get(f"{URL}{topup_id}/", {"buyer_id": other.pk})
+        self.assertEqual(selected_detail.data["key"], "admin-topup")
+        self.assertEqual(self.post(key="admin-topup").status_code, 200)
+        self.details["amount"] += 1
+        self.assertEqual(self.post(key="admin-topup").status_code, 409)
+
+        self.api.force_login(other.user)
+        self.details.update(amount=100, buyer_id=self.buyer.pk)
+        replayed = self.post(key="admin-topup")
+        self.assertEqual((replayed.status_code, replayed.data["id"]), (200, topup_id))
+        self.assertEqual(self.api.get(initial_detail, {"buyer_id": self.buyer.pk}).status_code, 404)
+        self.assertEqual(TopUp.objects.count(), 2)
 
     def test_invalid_input_creates_no_operation(self):
         self.assertEqual(self.post("").status_code, 400)

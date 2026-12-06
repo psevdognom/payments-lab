@@ -1,5 +1,8 @@
 .topup-intro { display: flex; gap: 0.35rem 1rem; align-items: baseline; flex-wrap: wrap; margin: -0.9rem 0 1.5rem; }
 .topup-intro p { margin: 0; }
+.topup-buyer-picker { margin-bottom: 1rem; }
+.topup-buyer-picker label { margin-top: 0; }
+.topup-buyer-picker select { max-width: 34rem; }
 .topup-balances { margin-bottom: 1rem; padding-block: 1rem; }
 .topup-balances-grid {
   display: grid;

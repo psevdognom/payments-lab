@@ -39,7 +39,9 @@
     {% if account or administrator %}
       <nav aria-label="Основная навигация">
         <a href="{% url 'panel' %}"{% if request.resolver_match.url_name == 'panel' %} aria-current="page"{% endif %}>Платежи</a>
-        {% if account.role == 'buyer' %}
+        {% if administrator %}
+          <a href="{% url 'topup_lab' %}"{% if request.resolver_match.url_name == 'topup_lab' %} aria-current="page"{% endif %}>Тестирование пополнений</a>
+        {% elif account.role == 'buyer' %}
           <a href="{% url 'topup_page' %}"{% if request.resolver_match.url_name == 'topup_page' %} aria-current="page"{% endif %}>Пополнения</a>
         {% endif %}
         <a href="{% url 'statistics' %}"{% if request.resolver_match.url_name == 'statistics' %} aria-current="page"{% endif %}>Статистика</a>

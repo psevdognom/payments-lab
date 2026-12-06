@@ -31,7 +31,7 @@ from .models import (
     AccountBalance, BrokerFault, CURRENCIES, Payment, Profile, Role, Scenario, State, TopUp, TopUpState, TopUpStep,
 )
 from .permissions import is_buyer, is_lab_admin
-from .serializers import AdminOrder, BuyerSelection, Callback, Order, PaymentView, TopUpOrder, TopUpView
+from .serializers import AdminOrder, AdminTopUpOrder, BuyerSelection, Callback, Order, PaymentView, TopUpOrder, TopUpView
 from .throttles import MerchantThrottle
 
 log = logging.getLogger("payments.panel")
@@ -57,11 +57,19 @@ class HasPaymentAccess(BasePermission):
         return is_lab_admin(user) or (user is not None and hasattr(user, "profile"))
 
 
-class IsBuyer(BasePermission):
-    message = "Пополнение доступно покупателю"
+class HasTopUpAccess(BasePermission):
+    message = "Пополнение доступно покупателю и администратору"
 
     def has_permission(self, request, view):
-        return is_buyer(request.user)
+        return is_buyer(request.user) or is_lab_admin(request.user)
+
+
+def balance_owner(request):
+    if not is_lab_admin(request.user):
+        return request.user.profile
+    selection = BuyerSelection(data=request.query_params)
+    selection.is_valid(raise_exception=True)
+    return selection.validated_data["buyer"]
 
 
 def payments_for_profile(account):
@@ -132,10 +140,15 @@ def panel(request):
 @login_required
 @require_GET
 def topup_page(request, lab=False):
-    if not is_buyer(request.user):
+    administrator = lab and is_lab_admin(request.user)
+    if not administrator and not is_buyer(request.user):
         raise PermissionDenied
+    buyers = (Profile.objects.filter(role=Role.BUYER, user__is_active=True)
+              .select_related("user").order_by("display_name", "pk")) if administrator else ()
     return render(request, "payments/topups.html", {
-        "account": request.user.profile,
+        "account": None if administrator else request.user.profile,
+        "administrator": administrator,
+        "buyers": buyers,
         "currencies": CURRENCIES,
         "lab": lab,
         "topup_key": uuid.uuid4(),
@@ -259,12 +272,7 @@ class BalancesAPIView(APIView):
     permission_classes = [HasPaymentAccess]
 
     def get(self, request):
-        if is_lab_admin(request.user):
-            selection = BuyerSelection(data=request.query_params)
-            selection.is_valid(raise_exception=True)
-            account = selection.validated_data["buyer"]
-        else:
-            account = request.user.profile
+        account = balance_owner(request)
         if account.role not in (Role.BUYER, Role.MERCHANT):
             raise PermissionDenied
         rows = {row.currency: row for row in AccountBalance.objects.filter(profile=account)}
@@ -278,20 +286,24 @@ class BalancesAPIView(APIView):
 @method_decorator(never_cache, name="dispatch")
 class TopUpsAPIView(APIView):
     http_method_names = ["get", "post", "options"]
-    permission_classes = [IsBuyer]
+    permission_classes = [HasTopUpAccess]
 
     def get(self, request):
-        rows = TopUp.objects.filter(buyer=request.user.profile).order_by("-created", "-pk")
+        rows = TopUp.objects.filter(buyer=balance_owner(request)).order_by("-created", "-pk")
         return Response(TopUpView(rows[:PAYMENTS_PAGE_SIZE], many=True).data)
 
     def post(self, request):
         key = request.headers.get("Idempotency-Key", "")
         if not IDEMPOTENCY_KEY.fullmatch(key):
             return Response({"detail": INVALID_KEY}, status=400)
-        form = TopUpOrder(data=request.data)
+        administrator = is_lab_admin(request.user)
+        form = (AdminTopUpOrder if administrator else TopUpOrder)(data=request.data)
         form.is_valid(raise_exception=True)
+        order = dict(form.validated_data)
+        if not administrator:
+            order["buyer"] = request.user.profile
         try:
-            topup, created = topups.create_topup(key, buyer=request.user.profile, **form.validated_data)
+            topup, created = topups.create_topup(key, **order)
         except services.Conflict as error:
             return Response({"code": "idempotency_conflict", "detail": str(error)}, status=409)
         return Response(TopUpView(topup).data, status=201 if created else 200)
@@ -300,12 +312,13 @@ class TopUpsAPIView(APIView):
 @method_decorator(never_cache, name="dispatch")
 class TopUpDetailAPIView(APIView):
     http_method_names = ["get", "options"]
-    permission_classes = [IsBuyer]
+    permission_classes = [HasTopUpAccess]
 
     def get(self, request, topup_id):
+        buyer = balance_owner(request)
         steps = TopUpStep.objects.filter(topup_id=OuterRef("pk")).order_by("pk")
         history = ArraySubquery(steps.values(step=JSONObject(kind="kind", reason="reason", created="created")))
-        topup = get_object_or_404(TopUp.objects.annotate(history=history), buyer=request.user.profile, pk=topup_id)
+        topup = get_object_or_404(TopUp.objects.annotate(history=history), buyer=buyer, pk=topup_id)
         data = TopUpView(topup).data
         data["key"] = topup.key
         data["history"] = topup.history

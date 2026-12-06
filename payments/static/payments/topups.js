@@ -2,6 +2,8 @@ const byId = id => document.getElementById(id);
 const readLabels = id => Object.fromEntries(JSON.parse(byId(id).textContent));
 const page = byId('topups-page');
 const form = byId('topup');
+const inputs = byId('topup-inputs');
+const buyerSelect = byId('topup-buyer');
 const keyInput = byId('topup-key');
 const amountInput = byId('topup-amount');
 const requestsUrl = page.dataset.api;
@@ -17,12 +19,14 @@ const replayButton = byId('replay-topup');
 const conflictButton = byId('conflict-topup');
 const journalBody = byId('topup-rows');
 
-let selectedId = new URL(window.location.href).searchParams.get('id');
+const openingParams = new URL(window.location.href).searchParams;
+let selectedId = openingParams.get('id');
 let selected;
 let journalSnapshot;
 let detailSnapshot;
 let detailRequest = 0;
-let refreshing = false;
+let scope = 0;
+let refreshingScope = null;
 
 function money(amount, currency) {
   const minor = BigInt(amount);
@@ -43,24 +47,34 @@ async function get(url) {
   return response.json();
 }
 
+function scopedUrl(path) {
+  const url = new URL(path, window.location.origin);
+  if (buyerSelect) url.searchParams.set('buyer_id', buyerSelect.value);
+  return url;
+}
+
 function post(key, amount, currency, scenario, brokerFault = 'none') {
+  const order = {amount, currency, scenario, broker_fault: brokerFault};
+  if (buyerSelect) order.buyer_id = buyerSelect.value;
   return fetch(requestsUrl, {
     method: 'POST',
     headers: {'Content-Type': 'application/json', 'X-CSRFToken': csrf, 'Idempotency-Key': key},
-    body: JSON.stringify({amount, currency, scenario, broker_fault: brokerFault}),
+    body: JSON.stringify(order),
   });
 }
 
 async function loadBalances() {
+  const requestScope = scope;
   const status = byId('topup-balance-status');
   try {
-    const balances = await get(page.dataset.balances);
+    const balances = await get(scopedUrl(page.dataset.balances));
+    if (requestScope !== scope) return;
     for (const {currency, available} of balances) {
       byId('balance-' + currency).textContent = money(available, currency);
     }
     if (status.textContent) status.textContent = '';
   } catch {
-    status.textContent = 'Не удалось обновить баланс.';
+    if (requestScope === scope) status.textContent = 'Не удалось обновить баланс.';
   }
 }
 
@@ -70,17 +84,32 @@ function markSelection() {
   }
 }
 
+function saveSelection() {
+  const url = new URL(window.location.href);
+  if (selectedId) url.searchParams.set('id', selectedId);
+  else url.searchParams.delete('id');
+  if (buyerSelect?.value) url.searchParams.set('buyer_id', buyerSelect.value);
+  else if (buyerSelect) url.searchParams.delete('buyer_id');
+  window.history.replaceState(null, '', url);
+}
+
+function clearDetail(message) {
+  selected = undefined;
+  detailSnapshot = undefined;
+  detailRequest += 1;
+  byId('topup-detail').hidden = true;
+  byId('topup-detail-status').textContent = message;
+  byId('selected-id').textContent = '';
+  byId('selected-key').textContent = '';
+  byId('topup-timeline').replaceChildren();
+  replayResult.textContent = '';
+}
+
 function selectTopUp(id) {
   if (selectedId === id) return;
   selectedId = id;
-  selected = undefined;
-  detailSnapshot = undefined;
-  const url = new URL(window.location.href);
-  url.searchParams.set('id', id);
-  window.history.replaceState(null, '', url);
-  byId('topup-detail').hidden = true;
-  byId('topup-detail-status').textContent = 'Загрузка заявки…';
-  replayResult.textContent = '';
+  saveSelection();
+  clearDetail('Загрузка заявки…');
   markSelection();
 }
 
@@ -109,9 +138,11 @@ function journalRow(item) {
 }
 
 async function loadJournal() {
+  const requestScope = scope;
   const status = byId('topup-journal-status');
   try {
-    const items = await get(requestsUrl);
+    const items = await get(scopedUrl(requestsUrl));
+    if (requestScope !== scope) return;
     const message = items.length ? '' : 'Пополнений пока нет.';
     if (status.textContent !== message) status.textContent = message;
     if (!selectedId && items.length) selectTopUp(items[0].id);
@@ -125,7 +156,7 @@ async function loadJournal() {
       .find(button => button.dataset.id === focusedId)?.focus();
     journalSnapshot = snapshot;
   } catch {
-    status.textContent = 'Не удалось обновить журнал.';
+    if (requestScope === scope) status.textContent = 'Не удалось обновить журнал.';
   }
 }
 
@@ -173,7 +204,7 @@ async function loadDetail() {
   const request = ++detailRequest;
   const status = byId('topup-detail-status');
   try {
-    const item = await get(requestsUrl + encodeURIComponent(id) + '/');
+    const item = await get(scopedUrl(requestsUrl + encodeURIComponent(id) + '/'));
     if (request !== detailRequest || id !== selectedId) return;
     selected = item;
     if (status.textContent) status.textContent = '';
@@ -188,24 +219,57 @@ async function loadDetail() {
 }
 
 async function refresh() {
-  if (refreshing) return;
-  refreshing = true;
+  const requestScope = scope;
+  if (refreshingScope === requestScope || (buyerSelect && !buyerSelect.value)) return;
+  refreshingScope = requestScope;
   try {
     await Promise.all([loadJournal(), loadBalances()]);
-    await loadDetail();
+    if (requestScope === scope) await loadDetail();
   } finally {
-    refreshing = false;
+    if (refreshingScope === requestScope) refreshingScope = null;
   }
+}
+
+function setPosting(posting) {
+  inputs.disabled = posting || Boolean(buyerSelect && !buyerSelect.value);
+  replayButton.disabled = conflictButton.disabled = posting;
+  if (buyerSelect) buyerSelect.disabled = posting || buyerSelect.options.length === 1;
+}
+
+if (buyerSelect) {
+  buyerSelect.value = openingParams.get('buyer_id') || '';
+  if (!buyerSelect.value) {
+    buyerSelect.value = '';
+    selectedId = null;
+    saveSelection();
+  }
+  setPosting(false);
+  buyerSelect.addEventListener('change', () => {
+    scope += 1;
+    selectedId = null;
+    journalSnapshot = undefined;
+    saveSelection();
+    const empty = 'Выберите покупателя.';
+    clearDetail(buyerSelect.value ? 'Создайте пополнение или выберите его в журнале.' : empty);
+    journalBody.replaceChildren();
+    byId('topup-journal').hidden = true;
+    byId('topup-journal-status').textContent = buyerSelect.value ? 'Загрузка журнала…' : empty;
+    byId('topup-balance-status').textContent = buyerSelect.value ? 'Загрузка баланса…' : empty;
+    for (const balance of page.querySelectorAll('.topup-balances-grid strong')) balance.textContent = '—';
+    keyInput.value = crypto.randomUUID();
+    byId('topup-result').textContent = '';
+    setPosting(false);
+    void refresh();
+  });
 }
 
 form.addEventListener('submit', async event => {
   event.preventDefault();
-  const inputs = byId('topup-inputs');
   if (inputs.disabled) return;
   const {currency, scenario} = Object.fromEntries(new FormData(form));
   const {brokerFault} = form.querySelector('input[name="scenario"]:checked').dataset;
   const status = byId('topup-result');
-  inputs.disabled = true;
+  setPosting(true);
   status.textContent = 'Отправка заявки…';
   try {
     const response = await post(keyInput.value, amountInput.valueAsNumber, currency, scenario, brokerFault);
@@ -222,7 +286,7 @@ form.addEventListener('submit', async event => {
   } catch {
     status.textContent = 'Не удалось получить ответ. Повторите отправку с тем же ключом.';
   } finally {
-    inputs.disabled = false;
+    setPosting(false);
   }
 });
 
@@ -231,7 +295,7 @@ async function replayTopUp(conflict) {
   const {id, key, amount, currency, scenario, broker_fault: brokerFault} = selected;
   const changedAmount = amount < Number(amountInput.max) ? amount + 1 : amount - 1;
   const requestAmount = conflict ? changedAmount : amount;
-  replayButton.disabled = conflictButton.disabled = true;
+  setPosting(true);
   replayResult.textContent = 'Отправка запроса…';
   try {
     const response = await post(key, requestAmount, currency, scenario, brokerFault);
@@ -248,7 +312,7 @@ async function replayTopUp(conflict) {
   } catch {
     if (selectedId === id) replayResult.textContent = 'Не удалось получить ответ от стенда.';
   } finally {
-    replayButton.disabled = conflictButton.disabled = false;
+    setPosting(false);
   }
 }
 

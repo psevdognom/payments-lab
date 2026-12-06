@@ -1,15 +1,27 @@
 {% extends "payments/base.html" %}
-{% load static %}
+{% load l10n static %}
 {% block title %}{% if lab %}Тестирование пополнений{% else %}Пополнения{% endif %} · Payments Lab{% endblock %}
-{% block styles %}<link rel="stylesheet" href="{% static 'payments/topups.css' %}?v=2">{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{% static 'payments/topups.css' %}?v=3">{% endblock %}
 {% block content %}
   <div id="topups-page" data-api="{% url 'topups' %}" data-balances="{% url 'balances' %}">
     <h1>{% if lab %}Тестирование пополнений{% else %}Пополнения{% endif %}</h1>
     <div class="topup-intro">
-      <p class="muted">Тестовые операции через Mock PSP для {{ account.display_name }}</p>
-      {% if lab %}<a href="{% url 'topup_page' %}">Все пополнения</a>
+      <p class="muted">Тестовые операции через Mock PSP{% if account %} для {{ account.display_name }}{% endif %}</p>
+      {% if administrator %}<a href="{% url 'panel' %}">К платежам</a>
+      {% elif lab %}<a href="{% url 'topup_page' %}">Все пополнения</a>
       {% else %}<a href="{% url 'topup_lab' %}">Тестирование пополнений</a>{% endif %}
     </div>
+
+    {% if administrator %}
+      <section class="topup-buyer-picker" aria-labelledby="topup-buyer-label">
+        <label id="topup-buyer-label" for="topup-buyer">Покупатель</label>
+        <select id="topup-buyer"{% if not buyers %} disabled{% endif %}>
+          <option value="">{% if buyers %}Выберите покупателя{% else %}Нет активных покупателей{% endif %}</option>
+          {% for buyer in buyers %}<option value="{{ buyer.pk|unlocalize }}">{{ buyer.display_name }} ({{ buyer.user.username }})</option>{% endfor %}
+        </select>
+        <p class="muted form-help">Успешное пополнение зачисляется на баланс выбранного покупателя.</p>
+      </section>
+    {% endif %}
 
     <section aria-labelledby="topup-balance-title" class="topup-balances">
       <h2 id="topup-balance-title">Доступный баланс</h2>
@@ -21,7 +33,7 @@
           </div>
         {% endfor %}
       </div>
-      <p id="topup-balance-status" class="muted form-help" role="status">Загрузка баланса…</p>
+      <p id="topup-balance-status" class="muted form-help" role="status">{% if administrator %}Выберите покупателя.{% else %}Загрузка баланса…{% endif %}</p>
     </section>
 
     <div class="topup-workspace">
@@ -29,7 +41,7 @@
         <h2 id="new-topup-title">{% if lab %}Запустить кейс{% else %}Новое пополнение{% endif %}</h2>
         <form id="topup" method="post">
           {% csrf_token %}
-          <fieldset id="topup-inputs" class="topup-inputs">
+          <fieldset id="topup-inputs" class="topup-inputs"{% if administrator %} disabled{% endif %}>
             <div class="pair">
               <div>
                 <label for="topup-amount">Сумма</label>
@@ -66,7 +78,7 @@
 
       <section aria-labelledby="topup-detail-title">
         <h2 id="topup-detail-title">Ход пополнения</h2>
-        <p id="topup-detail-status" class="muted form-help" role="status">Создайте пополнение или выберите его в журнале.</p>
+        <p id="topup-detail-status" class="muted form-help" role="status">{% if administrator %}Выберите покупателя.{% else %}Создайте пополнение или выберите его в журнале.{% endif %}</p>
         <div id="topup-detail" hidden>
           <div class="topup-detail-heading">
             <strong id="selected-amount"></strong>
@@ -94,7 +106,7 @@
 
     <section class="list" aria-labelledby="topup-journal-title">
       <h2 id="topup-journal-title">Журнал пополнений</h2>
-      <p id="topup-journal-status" class="muted form-help" role="status">Загрузка журнала…</p>
+      <p id="topup-journal-status" class="muted form-help" role="status">{% if administrator %}Выберите покупателя.{% else %}Загрузка журнала…{% endif %}</p>
       <div class="scroll">
         <table id="topup-journal" aria-labelledby="topup-journal-title" hidden>
           <thead>
@@ -111,5 +123,5 @@
   {{ topup_broker_faults|json_script:"topup-broker-faults" }}
   {{ topup_states|json_script:"topup-states" }}
   {{ topup_step_kinds|json_script:"topup-step-kinds" }}
-  <script src="{% static 'payments/topups.js' %}?v=2" defer></script>
+  <script src="{% static 'payments/topups.js' %}?v=3" defer></script>
 {% endblock %}

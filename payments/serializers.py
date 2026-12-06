@@ -29,6 +29,10 @@ class TopUpOrder(serializers.Serializer):
     broker_fault = serializers.ChoiceField(choices=BrokerFault.values, default=BrokerFault.NONE)
 
 
+class AdminTopUpOrder(TopUpOrder, BuyerSelection):
+    pass
+
+
 class TopUpView(serializers.ModelSerializer):
     class Meta:
         model = TopUp
