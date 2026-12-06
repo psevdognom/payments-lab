@@ -36,8 +36,8 @@ def _task_message(job_id):
                    delivery_mode=DeliveryMode.PERSISTENT, **task.properties)
 
 
-async def _publish_job(*, job_id, payment_id, job_kind, queue_name):
-    attributes = {"job_id": job_id, "payment_id": payment_id, "job_kind": job_kind, "queue": queue_name}
+async def _publish_job(*, job_id, job_kind, queue_name, **operation):
+    attributes = {"job_id": job_id, "job_kind": job_kind, "queue": queue_name, **operation}
     try:
         message = _task_message(job_id)
         queue = consume.app.amqp.queues[queue_name]
@@ -67,7 +67,9 @@ def publish_one(publish):
            .order_by("publish_after", "pk").first())
     if job is None:
         return False
-    publish(job_id=job.pk, payment_id=str(job.payment_id), job_kind=job.kind,
+    operation = ({"payment_id": str(job.payment_id)} if job.topup_id is None
+                 else {"topup_id": str(job.topup_id)})
+    publish(job_id=job.pk, job_kind=job.kind, **operation,
             queue_name="audit" if job.kind == "audit" else "payments")
     job.publish_after = timezone.now() + timedelta(seconds=20)
     job.save(update_fields=["publish_after"])

@@ -23,6 +23,13 @@ class State(models.TextChoices):
     REVIEW = "review", "Требует сверки"
 
 
+class TopUpState(models.TextChoices):
+    PENDING = "pending", "В очереди"
+    CHECKING = "checking", "Сверка с PSP"
+    SUCCEEDED = "succeeded", "Зачислено"
+    DECLINED = "declined", "Отклонено"
+
+
 class Role(models.TextChoices):
     BUYER = "buyer", "Покупатель"
     MERCHANT = "merchant", "Мерчант"
@@ -31,6 +38,7 @@ class Role(models.TextChoices):
 
 ARCHIVE_USERNAME = "lab-archive"
 CURRENCIES = ("RUB", "USD", "EUR")
+TOPUP_SCENARIOS = (Scenario.SUCCESS, Scenario.DECLINE, Scenario.TIMEOUT)
 
 
 class Profile(models.Model):
@@ -77,6 +85,24 @@ class Payment(models.Model):
         ]
 
 
+class TopUp(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    buyer = models.ForeignKey(Profile, on_delete=models.PROTECT, related_name="topups")
+    key = models.CharField(max_length=96)
+    amount = models.PositiveBigIntegerField()
+    currency = models.CharField(max_length=3, choices=[(code, code) for code in CURRENCIES])
+    scenario = models.CharField(max_length=16, choices=[(item.value, item.label) for item in TOPUP_SCENARIOS])
+    state = models.CharField(max_length=16, choices=TopUpState.choices, default=TopUpState.PENDING)
+    reason = models.CharField(max_length=120, default="Заявка принята")
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=models.Q(amount__gt=0), name="topup_positive_amount"),
+            models.UniqueConstraint(fields=["buyer", "key"], name="topup_buyer_key"),
+        ]
+
+
 class Entry(models.Model):
     payment = models.ForeignKey(Payment, related_name="entries", on_delete=models.CASCADE)
     state = models.CharField(max_length=16)
@@ -85,7 +111,8 @@ class Entry(models.Model):
 
 
 class Job(models.Model):
-    payment = models.ForeignKey(Payment, on_delete=models.CASCADE)
+    payment = models.ForeignKey(Payment, null=True, on_delete=models.CASCADE)
+    topup = models.OneToOneField(TopUp, null=True, on_delete=models.CASCADE)
     kind = models.CharField(max_length=8)
     entry = models.OneToOneField(Entry, null=True, on_delete=models.CASCADE)
     generation = models.PositiveIntegerField(default=0)
@@ -95,6 +122,13 @@ class Job(models.Model):
 
     class Meta:
         indexes = [models.Index(fields=["publish_after", "due"], condition=models.Q(done=False), name="jobs_ready")]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(payment__isnull=False, topup__isnull=True)
+                | models.Q(payment__isnull=True, topup__isnull=False),
+                name="job_has_one_operation",
+            ),
+        ]
 
 
 class Receipt(models.Model):

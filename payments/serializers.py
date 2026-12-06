@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from .models import CURRENCIES, Payment, Profile, Role, Scenario, State
+from .models import CURRENCIES, TOPUP_SCENARIOS, Payment, Profile, Role, Scenario, State, TopUp
 
 
 class Order(serializers.Serializer):
@@ -20,6 +20,18 @@ class BuyerSelection(serializers.Serializer):
 
 class AdminOrder(Order, BuyerSelection):
     pass
+
+
+class TopUpOrder(serializers.Serializer):
+    amount = serializers.IntegerField(min_value=1, max_value=10**12)
+    currency = serializers.ChoiceField(choices=CURRENCIES)
+    scenario = serializers.ChoiceField(choices=TOPUP_SCENARIOS, default=Scenario.SUCCESS)
+
+
+class TopUpView(serializers.ModelSerializer):
+    class Meta:
+        model = TopUp
+        fields = ["id", "amount", "currency", "scenario", "state", "reason", "created"]
 
 
 class CounterpartyView(serializers.ModelSerializer):

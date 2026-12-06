@@ -38,3 +38,43 @@ def contact(payment, action):
         return Result("unknown", "Таймаут PSP")
     except (requests.RequestException, ValueError, AttributeError):
         return Result("unknown", "Ошибка связи или формата PSP")
+
+
+def submit_topup(topup):
+    endpoint = f"{settings.PSP_URL}/topups/{topup.pk}"
+    try:
+        response = requests.post(
+            endpoint,
+            json={"amount": topup.amount, "currency": topup.currency, "scenario": topup.scenario},
+            headers={"Idempotency-Key": str(topup.pk)}, timeout=(1, 1.5), allow_redirects=False,
+        )
+        return f"Отправка в PSP · HTTP {response.status_code}"
+    except requests.Timeout:
+        return "Таймаут отправки в PSP"
+    except requests.RequestException:
+        return "Ошибка отправки в PSP"
+
+
+def verify_topup(topup):
+    endpoint = f"{settings.PSP_URL}/topups/{topup.pk}"
+    try:
+        response = requests.get(endpoint, timeout=(1, 1.5), allow_redirects=False)
+        if response.status_code == 404:
+            return Result("missing", "PSP ещё не нашёл пополнение")
+        if response.status_code != 200:
+            return Result("unknown", f"Сверка PSP · HTTP {response.status_code}")
+        data = response.json()
+    except requests.Timeout:
+        return Result("unknown", "Таймаут сверки PSP")
+    except (requests.RequestException, ValueError):
+        return Result("unknown", "Ошибка связи или формата PSP")
+
+    if not isinstance(data, dict) or (
+        data.get("topup_id") != str(topup.pk)
+        or type(data.get("amount")) is not int
+        or data["amount"] != topup.amount
+        or data.get("currency") != topup.currency
+        or data.get("state") not in ("succeeded", "declined")
+    ):
+        return Result("unknown", "Расхождение реквизитов или статуса PSP")
+    return Result(data["state"], "Результат подтверждён сверкой PSP")

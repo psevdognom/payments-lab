@@ -1,0 +1,62 @@
+from datetime import timedelta
+
+from django.db import transaction
+from django.utils import timezone
+
+from . import balances, gateway
+from .models import Job, TopUp, TopUpState
+from .services import Conflict
+
+SUBMIT = "submit"
+VERIFY = "verify"
+RETRY_SECONDS = 5
+
+
+@transaction.atomic
+def create_topup(key, amount, currency, scenario, *, buyer):
+    details = dict(amount=amount, currency=currency, scenario=scenario)
+    topup, created = TopUp.objects.get_or_create(buyer=buyer, key=key, defaults=details)
+    if any(getattr(topup, field) != value for field, value in details.items()):
+        raise Conflict("Этот ключ уже использован с другими параметрами")
+    if created:
+        Job.objects.create(topup=topup, kind=SUBMIT)
+    return topup, created
+
+
+def execute(job):
+    if job.done or job.due > timezone.now():
+        return
+    topup = job.topup
+    if job.kind == SUBMIT:
+        result = gateway.Result("submitted", gateway.submit_topup(topup))
+    else:
+        result = gateway.verify_topup(topup)
+    finish(job.pk, job.generation, result)
+
+
+@transaction.atomic
+def finish(job_id, generation, result):
+    job = Job.objects.select_for_update().get(pk=job_id)
+    if job.done or job.generation != generation:
+        return
+    topup = TopUp.objects.select_for_update().get(pk=job.topup_id)
+    topup.state = TopUpState.CHECKING
+    topup.reason = result.reason
+    if job.kind == VERIFY and result.outcome == TopUpState.SUCCEEDED:
+        try:
+            balances.fund(topup.buyer, topup.currency, topup.amount)
+        except balances.BalanceLimitExceeded:
+            topup.reason = "PSP подтвердил оплату. Достигнут предел баланса"
+        else:
+            topup.state = TopUpState.SUCCEEDED
+    elif job.kind == VERIFY and result.outcome == TopUpState.DECLINED:
+        topup.state = TopUpState.DECLINED
+
+    topup.save(update_fields=["state", "reason"])
+    job.done = topup.state in (TopUpState.SUCCEEDED, TopUpState.DECLINED)
+    if not job.done:
+        delay = 0 if job.kind == SUBMIT else RETRY_SECONDS
+        job.kind = SUBMIT if result.outcome == "missing" else VERIFY
+        job.due = job.publish_after = timezone.now() + timedelta(seconds=delay)
+        job.generation += 1
+    job.save(update_fields=["done", "kind", "due", "publish_after", "generation"])

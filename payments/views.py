@@ -23,21 +23,34 @@ from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from . import balances, diagnostics, services
+from . import balances, diagnostics, services, topups
 from .forms import ProfileForm, StatisticsFilter
-from .models import AccountBalance, CURRENCIES, Payment, Profile, Role, Scenario, State
+from .models import (
+    AccountBalance, CURRENCIES, TOPUP_SCENARIOS, Payment, Profile, Role, Scenario, State, TopUp, TopUpState,
+)
 from .permissions import is_lab_admin
-from .serializers import AdminOrder, BuyerSelection, Callback, Order, PaymentView
+from .serializers import AdminOrder, BuyerSelection, Callback, Order, PaymentView, TopUpOrder, TopUpView
 from .throttles import MerchantThrottle
 
 log = logging.getLogger("payments.panel")
 PAYMENTS_PAGE_SIZE = 100
+IDEMPOTENCY_KEY = re.compile(r"[A-Za-z0-9_.:-]{1,96}")
+INVALID_KEY = "Нужен Idempotency-Key из 1–96 символов A–Z, a–z, 0–9, _, ., :, -"
 
 
 class HasPaymentAccess(BasePermission):
     def has_permission(self, request, view):
         user = request.user
         return is_lab_admin(user) or (user is not None and hasattr(user, "profile"))
+
+
+class IsBuyer(BasePermission):
+    message = "Пополнение доступно покупателю"
+
+    def has_permission(self, request, view):
+        user = request.user
+        profile = getattr(user, "profile", None)
+        return bool(profile and profile.role == Role.BUYER and not is_lab_admin(user))
 
 
 def payments_for_profile(account):
@@ -99,6 +112,9 @@ def panel(request):
         "total": page.paginator.count if administrator else recent_count(account, rows),
         "scenarios": Scenario.choices, "states": State.choices,
         "currencies": CURRENCIES, "key": uuid.uuid4(),
+        "topup_key": uuid.uuid4(),
+        "topup_scenarios": [(item.value, item.label) for item in TOPUP_SCENARIOS],
+        "topup_states": TopUpState.choices,
         "can_create": can_create, "buyers": buyers, "merchants": merchants,
         "has_order_options": bool(merchants) and (not administrator or bool(buyers)),
     })
@@ -194,8 +210,8 @@ class PaymentsAPIView(APIView):
         if not administrator and request.user.profile.role != Role.BUYER:
             return Response({"detail": "Создание платежа доступно покупателю"}, status=403)
         key = request.headers.get("Idempotency-Key", "")
-        if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,96}", key):
-            return Response({"detail": "Нужен Idempotency-Key из 1–96 символов A–Z, a–z, 0–9, _, ., :, -"}, status=400)
+        if not IDEMPOTENCY_KEY.fullmatch(key):
+            return Response({"detail": INVALID_KEY}, status=400)
         form = (AdminOrder if administrator else Order)(data=request.data)
         form.is_valid(raise_exception=True)
         order = dict(form.validated_data)
@@ -230,6 +246,28 @@ class BalancesAPIView(APIView):
             if currency in rows else {"currency": currency, "available": "0", "reserved": "0"}
             for currency in CURRENCIES
         ])
+
+
+@method_decorator(never_cache, name="dispatch")
+class TopUpsAPIView(APIView):
+    http_method_names = ["get", "post", "options"]
+    permission_classes = [IsBuyer]
+
+    def get(self, request):
+        rows = TopUp.objects.filter(buyer=request.user.profile).order_by("-created", "-pk")
+        return Response(TopUpView(rows[:PAYMENTS_PAGE_SIZE], many=True).data)
+
+    def post(self, request):
+        key = request.headers.get("Idempotency-Key", "")
+        if not IDEMPOTENCY_KEY.fullmatch(key):
+            return Response({"detail": INVALID_KEY}, status=400)
+        form = TopUpOrder(data=request.data)
+        form.is_valid(raise_exception=True)
+        try:
+            topup, created = topups.create_topup(key, buyer=request.user.profile, **form.validated_data)
+        except services.Conflict as error:
+            return Response({"code": "idempotency_conflict", "detail": str(error)}, status=409)
+        return Response(TopUpView(topup).data, status=201 if created else 200)
 
 
 @method_decorator(never_cache, name="dispatch")

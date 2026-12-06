@@ -4,6 +4,7 @@ from celery import shared_task
 from django.conf import settings
 from pymongo import MongoClient
 
+from . import topups
 from .models import Job
 from .services import execute
 
@@ -18,6 +19,9 @@ def audit_client():
 def consume(job_id):
     job = Job.objects.select_related("entry").get(pk=job_id)
     if job.done:
+        return
+    if job.topup_id is not None:
+        topups.execute(job)
         return
     if job.kind != "audit":
         execute(job_id)

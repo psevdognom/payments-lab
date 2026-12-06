@@ -9,6 +9,10 @@ class InsufficientFunds(Exception):
     pass
 
 
+class BalanceLimitExceeded(ValueError):
+    pass
+
+
 def _lock_balance(profile_id, currency):
     balance, _ = AccountBalance.objects.select_for_update().get_or_create(
         profile_id=profile_id, currency=currency,
@@ -22,7 +26,7 @@ def fund(profile, currency, amount):
         raise ValueError("Сумма пополнения должна быть положительной")
     balance = _lock_balance(profile.pk, currency)
     if balance.available + balance.reserved + amount > MAX_BALANCE:
-        raise ValueError("Сумма пополнения превышает предел баланса")
+        raise BalanceLimitExceeded("Сумма пополнения превышает предел баланса")
     balance.available += amount
     balance.save(update_fields=["available"])
     return balance.available

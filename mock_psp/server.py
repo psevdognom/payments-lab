@@ -1,4 +1,4 @@
-"""Локальный HTTP-провайдер с собственным реестром списаний."""
+"""Локальный HTTP-провайдер с собственным реестром операций."""
 import hashlib
 import hmac
 import json
@@ -35,6 +35,10 @@ def initialize():
             CREATE TABLE IF NOT EXISTS callbacks (
                 event_id TEXT PRIMARY KEY, payment_id TEXT, remaining INTEGER, due REAL, failures INTEGER DEFAULT 0
             );
+            CREATE TABLE IF NOT EXISTS topups (
+                topup_id TEXT PRIMARY KEY, amount INTEGER NOT NULL, currency TEXT NOT NULL,
+                scenario TEXT NOT NULL, state TEXT NOT NULL, posts INTEGER NOT NULL DEFAULT 1
+            );
         """)
 
 
@@ -65,6 +69,29 @@ def charge(payment_id, data):
 def lookup(payment_id):
     with closing(connect()) as connection:
         row = connection.execute("SELECT * FROM charges WHERE payment_id=? AND state!='absent'", (payment_id,)).fetchone()
+        return (200, dict(row)) if row else (404, {"error": "absent"})
+
+
+def submit_topup(topup_id, data):
+    details = (data["amount"], data["currency"], data["scenario"])
+    state = "declined" if data["scenario"] == "decline" else "succeeded"
+    with closing(connect()) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        row = connection.execute("SELECT * FROM topups WHERE topup_id=?", (topup_id,)).fetchone()
+        if row is None:
+            connection.execute("INSERT INTO topups(topup_id,amount,currency,scenario,state) VALUES (?,?,?,?,?)",
+                               (topup_id, *details, state))
+        else:
+            if details != (row["amount"], row["currency"], row["scenario"]):
+                return 409, {"error": "idempotency conflict"}, False
+            connection.execute("UPDATE topups SET posts=posts+1 WHERE topup_id=?", (topup_id,))
+        result = dict(connection.execute("SELECT * FROM topups WHERE topup_id=?", (topup_id,)).fetchone())
+        return 402 if state == "declined" else 200, result, row is None and data["scenario"] == "timeout"
+
+
+def lookup_topup(topup_id):
+    with closing(connect()) as connection:
+        row = connection.execute("SELECT * FROM topups WHERE topup_id=?", (topup_id,)).fetchone()
         return (200, dict(row)) if row else (404, {"error": "absent"})
 
 
@@ -105,11 +132,20 @@ def deliver():
 
 
 class Handler(BaseHTTPRequestHandler):
-    def identifier(self):
-        prefix = "/charges/"
+    def identifier(self, prefix):
         if not self.path.startswith(prefix):
             raise ValueError
         return str(uuid.UUID(self.path[len(prefix):]))
+
+    def operation_data(self, scenarios):
+        size = int(self.headers.get("Content-Length", "0"))
+        if not 0 < size <= 2048:
+            raise ValueError
+        data = json.loads(self.rfile.read(size))
+        if (type(data["amount"]) is not int or not 1 <= data["amount"] <= 10**12
+                or data["currency"] not in ("RUB", "USD", "EUR") or data["scenario"] not in scenarios):
+            raise ValueError
+        return data
 
     def reply(self, code, payload):
         body = json.dumps(payload).encode()
@@ -126,24 +162,37 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         try:
-            self.reply(*lookup(self.identifier()))
+            if self.path.startswith("/topups/"):
+                self.reply(*lookup_topup(self.identifier("/topups/")))
+            else:
+                self.reply(*lookup(self.identifier("/charges/")))
         except ValueError:
             self.reply(404, {"error": "unknown resource"})
 
     def do_POST(self):
+        if self.path.startswith("/topups/"):
+            self.post_topup()
+            return
         try:
-            payment_id = self.identifier()
-            size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= 2048:
-                raise ValueError
-            data = json.loads(self.rfile.read(size))
-            if (type(data["amount"]) is not int or not 1 <= data["amount"] <= 10**12
-                    or data["currency"] not in ("RUB", "USD", "EUR")
-                    or data["scenario"] not in ("success", "decline", "5xx", "timeout", "rate_limit", "duplicate")):
-                raise ValueError
+            payment_id = self.identifier("/charges/")
+            data = self.operation_data(("success", "decline", "5xx", "timeout", "rate_limit", "duplicate"))
             code, payload, slow = charge(payment_id, data)
         except (KeyError, ValueError, TypeError):
             self.reply(400, {"error": "invalid charge"})
+            return
+        if slow:
+            time.sleep(3)
+        self.reply(code, payload)
+
+    def post_topup(self):
+        try:
+            topup_id = self.identifier("/topups/")
+            if self.headers.get("Idempotency-Key") != topup_id:
+                raise ValueError
+            data = self.operation_data(("success", "decline", "timeout"))
+            code, payload, slow = submit_topup(topup_id, data)
+        except (KeyError, ValueError, TypeError):
+            self.reply(400, {"error": "invalid topup"})
             return
         if slow:
             time.sleep(3)
