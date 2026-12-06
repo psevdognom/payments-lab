@@ -12,6 +12,16 @@ class Order(serializers.Serializer):
     )
 
 
+class BuyerSelection(serializers.Serializer):
+    buyer_id = serializers.PrimaryKeyRelatedField(
+        source="buyer", queryset=Profile.objects.filter(role=Role.BUYER, user__is_active=True),
+    )
+
+
+class AdminOrder(Order, BuyerSelection):
+    pass
+
+
 class CounterpartyView(serializers.ModelSerializer):
     class Meta:
         model = Profile

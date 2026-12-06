@@ -8,8 +8,8 @@ from django.urls import reverse
 from pymongo.errors import ServerSelectionTimeoutError
 from rest_framework.test import APIClient
 
-from payments.models import Payment, Receipt, Role, Scenario, State
-from payments.tests.test_flow import PaymentFixtures, account
+from payments.models import Job, Payment, Receipt, Role, Scenario, State
+from payments.tests.test_flow import PaymentFixtures, account, amounts
 
 
 class AdministratorAccess(PaymentFixtures):
@@ -21,12 +21,80 @@ class AdministratorAccess(PaymentFixtures):
         cls.staff.user_permissions.add(Permission.objects.get(content_type__app_label="payments", codename="view_payment"))
         cls.archive = account("archive", Role.ARCHIVE)
         cls.second_merchant = account("second-shop", Role.MERCHANT)
+        cls.unfunded_buyer = account("unfunded-buyer", Role.BUYER)
+        cls.inactive_buyer = account("inactive-buyer", Role.BUYER)
+        cls.inactive_buyer.user.is_active = False
+        cls.inactive_buyer.user.save(update_fields=["is_active"])
         cls.first = Payment.objects.create(buyer=cls.buyer, merchant=cls.merchant, key="first", amount=12500,
                                            currency="RUB", scenario=Scenario.DUPLICATE, state=State.SUCCEEDED)
         cls.second = Payment.objects.create(buyer=cls.buyer, merchant=cls.second_merchant, key="second", amount=200,
                                             currency="USD", scenario=Scenario.DECLINE, state=State.DECLINED)
         cls.legacy = Payment.objects.create(merchant=cls.archive, key="legacy", amount=500, currency="EUR",
                                             scenario=Scenario.SUCCESS, state=State.SUCCEEDED)
+
+    def setUp(self):
+        self.api = APIClient()
+        self.api.force_login(self.admin)
+        self.payload = {"buyer_id": self.buyer.pk, "merchant_id": self.merchant.pk,
+                        "amount": 12500, "currency": "RUB", "scenario": "timeout"}
+
+    def submit(self, payload):
+        return self.api.post("/api/payments/", payload, format="json", HTTP_IDEMPOTENCY_KEY="admin-order")
+
+    def test_admin_form_lists_active_buyers(self):
+        panel = self.api.get("/")
+        self.assertContains(panel, "Новый тестовый платёж")
+        self.assertContains(panel, 'id="buyer"')
+        self.assertEqual(set(panel.context["buyers"]), {self.buyer, self.unfunded_buyer})
+        self.api.force_login(self.buyer.user)
+        self.assertNotContains(self.api.get("/"), 'id="buyer"')
+
+    def test_admin_creation_and_buyer_replay_share_payment_and_reservation(self):
+        created = self.submit(self.payload)
+        self.assertEqual(created.status_code, 201)
+        self.assertEqual(created.data["buyer"]["id"], self.buyer.pk)
+        payment = Payment.objects.get(pk=created.data["id"])
+        self.assertTrue(payment.tracks_balance)
+        self.api.force_login(self.buyer.user)
+        replay = self.submit({**self.payload, "buyer_id": self.unfunded_buyer.pk})
+        self.assertEqual((replay.status_code, replay.data["id"]), (200, created.data["id"]))
+        self.api.force_login(self.admin)
+        conflict = self.submit({**self.payload, "scenario": "decline"})
+        self.assertEqual((conflict.status_code, conflict.data["code"]), (409, "idempotency_conflict"))
+        self.assertEqual(amounts(self.buyer), (12500, 12500))
+        self.assertEqual(Job.objects.filter(payment=payment, kind="charge").count(), 1)
+
+    def test_admin_requires_active_buyer_and_sufficient_funds(self):
+        missing = {field: value for field, value in self.payload.items() if field != "buyer_id"}
+        response = self.submit(missing)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("buyer_id", response.data)
+        for buyer_id in (self.inactive_buyer.pk, self.merchant.pk, self.archive.pk, "invalid"):
+            with self.subTest(buyer_id=buyer_id):
+                response = self.submit({**self.payload, "buyer_id": buyer_id})
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("buyer_id", response.data)
+
+        insufficient = self.submit({**self.payload, "buyer_id": self.unfunded_buyer.pk})
+        self.assertEqual((insufficient.status_code, insufficient.data["code"]), (409, "insufficient_funds"))
+        self.assertFalse(Payment.objects.filter(key="admin-order").exists())
+        self.assertFalse(Job.objects.exists())
+        self.api.force_login(self.staff)
+        self.assertEqual(self.submit(self.payload).status_code, 403)
+
+    def test_only_admin_can_select_balance_owner(self):
+        url = "/api/balances/"
+        params = {"buyer_id": self.buyer.pk}
+        rub = {"currency": "RUB", "available": "25000", "reserved": "0"}
+        self.assertIn(rub, self.api.get(url, params).data)
+        for params in ({}, {"buyer_id": self.inactive_buyer.pk}, {"buyer_id": self.merchant.pk}):
+            self.assertEqual(self.api.get(url, params).status_code, 400)
+        for user in (self.unfunded_buyer.user, self.merchant.user):
+            self.api.force_login(user)
+            self.assertEqual(self.api.get(url, {"buyer_id": self.buyer.pk}).data, self.api.get(url).data)
+            self.assertNotIn(rub, self.api.get(url).data)
+        self.api.force_login(self.staff)
+        self.assertEqual(self.api.get(url, {"buyer_id": self.buyer.pk}).status_code, 403)
 
     def test_global_journal_reaches_older_payments(self):
         Payment.objects.bulk_create([
@@ -76,8 +144,8 @@ class AdministratorAccess(PaymentFixtures):
         mongo_client.assert_not_called()
         api.force_login(self.admin)
         self.assertEqual(api.get(detail).data["diagnostics_url"], url)
-        self.assertEqual(api.post("/api/payments/").status_code, 403)
         self.assertEqual(api.post(detail + "reconcile/").status_code, 403)
+        self.assertEqual(api.get(reverse("admin:payments_payment_add")).status_code, 403)
         listing = api.get(admin_list, {"q": str(self.legacy.pk)})
         self.assertContains(listing, str(self.legacy.pk))
         self.assertEqual(listing.context["cl"].result_count, 1)

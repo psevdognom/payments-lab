@@ -4,12 +4,19 @@
 {% block content %}
   <h1>Управление платежами</h1>
   <p class="muted">{% if administrator %}{{ request.user.username }} · Администратор{% else %}{{ account.display_name }} · {{ account.get_role_display }}{% endif %}</p>
-  <div{% if account.role == 'buyer' %} class="grid"{% endif %}>
-    {% if account.role == 'buyer' %}
+  <div{% if can_create %} class="grid"{% endif %}>
+    {% if can_create %}
       <section>
         <h2>Новый тестовый платёж</h2>
-        {% if merchants %}
+        {% if has_order_options %}
           <form id="order">
+            {% if administrator %}
+              <label for="buyer">Покупатель</label>
+              <select id="buyer" required>
+                <option value="">Выберите покупателя</option>
+                {% for buyer in buyers %}<option value="{{ buyer.pk|unlocalize }}">{{ buyer.display_name }} ({{ buyer.user.username }})</option>{% endfor %}
+              </select>
+            {% endif %}
             <label for="merchant">Мерчант</label>
             <select id="merchant" required>
               {% for merchant in merchants %}<option value="{{ merchant.pk|unlocalize }}">{{ merchant.display_name }}</option>{% endfor %}
@@ -29,23 +36,25 @@
             <button class="primary" id="send-payment">Отправить платёж</button>
             <p role="status" id="order-result" class="form-help"></p>
           </form>
-        {% else %}
+        {% elif not merchants %}
           <p>Мерчанты пока недоступны.</p>
+        {% else %}
+          <p>Покупатели пока недоступны.</p>
         {% endif %}
       </section>
     {% endif %}
     <div>
-      {% if account.role == 'buyer' or account.role == 'merchant' %}
+      {% if administrator and has_order_options or account.role == 'buyer' or account.role == 'merchant' %}
         <section class="balances" aria-labelledby="balance-title" data-url="{% url 'balances' %}">
-          <h2 id="balance-title">Тестовый баланс</h2>
+          <h2 id="balance-title">{% if administrator %}Тестовый баланс покупателя{% else %}Тестовый баланс{% endif %}</h2>
           <p class="muted form-help">Суммы в копейках или центах</p>
-          <p class="muted" id="balance-status" role="status">Загрузка баланса…</p>
+          <p class="muted" id="balance-status" role="status">{% if administrator %}Выберите покупателя, чтобы увидеть баланс.{% else %}Загрузка баланса…{% endif %}</p>
           <div class="scroll">
             <table aria-labelledby="balance-title">
-              <thead><tr><th scope="col">Валюта</th><th scope="col">Доступно</th>{% if account.role == 'buyer' %}<th scope="col">В резерве</th>{% endif %}</tr></thead>
+              <thead><tr><th scope="col">Валюта</th><th scope="col">Доступно</th>{% if can_create %}<th scope="col">В резерве</th>{% endif %}</tr></thead>
               <tbody>
                 {% for currency in currencies %}
-                  <tr><th scope="row">{{ currency }}</th><td id="available-{{ currency }}">—</td>{% if account.role == 'buyer' %}<td id="reserved-{{ currency }}">—</td>{% endif %}</tr>
+                  <tr><th scope="row">{{ currency }}</th><td id="available-{{ currency }}">—</td>{% if can_create %}<td id="reserved-{{ currency }}">—</td>{% endif %}</tr>
                 {% endfor %}
               </tbody>
             </table>
@@ -112,6 +121,7 @@ const administrator = {% if administrator %}true{% else %}false{% endif %};
 const check = byId('check');
 const diagnostics = byId('diagnostics');
 const order = byId('order');
+const buyer = byId('buyer');
 const balanceSection = document.querySelector('.balances');
 const scenarioHelp = {
   success: 'PSP сразу подтверждает оплату.',
@@ -136,13 +146,17 @@ async function loadBalances() {
   if (!balanceSection) return;
   const request = ++balanceRequest;
   const status = byId('balance-status');
+  if (buyer && !buyer.value) return;
+  const url = new URL(balanceSection.dataset.url, window.location.origin);
+  if (buyer) url.searchParams.set('buyer_id', buyer.value);
   try {
-    const rows = await api(balanceSection.dataset.url);
+    const rows = await api(url);
     if (request !== balanceRequest) return;
     const format = new Intl.NumberFormat('ru');
     for (const item of rows) {
       byId('available-' + item.currency).textContent = format.format(BigInt(item.available));
-      if (isBuyer) byId('reserved-' + item.currency).textContent = format.format(BigInt(item.reserved));
+      const reserved = byId('reserved-' + item.currency);
+      if (reserved) reserved.textContent = format.format(BigInt(item.reserved));
     }
     if (status.textContent) status.textContent = '';
   } catch (error) {
@@ -203,9 +217,13 @@ async function refresh() {
   if (refreshing) return;
   refreshing = true;
   try {
-    const [items] = await Promise.all([api(endpoint), loadBalances()]);
-    updateRows(items);
-    await loadDetail();
+    if (administrator) {
+      await Promise.all([loadBalances(), loadDetail()]);
+    } else {
+      const [items] = await Promise.all([api(endpoint), loadBalances()]);
+      updateRows(items);
+      await loadDetail();
+    }
   } finally {
     refreshing = false;
   }
@@ -223,6 +241,12 @@ if (order) {
   const scenario = byId('scenario');
   const submit = byId('send-payment');
   const result = byId('order-result');
+  if (buyer) buyer.onchange = () => {
+    result.textContent = '';
+    byId('balance-status').textContent = buyer.value ? 'Загрузка баланса…' : 'Выберите покупателя, чтобы увидеть баланс.';
+    for (const cell of balanceSection.querySelectorAll('td')) cell.textContent = '—';
+    loadBalances();
+  };
   scenario.onchange = () => { byId('scenario-help').textContent = scenarioHelp[scenario.value]; };
   newKey.onclick = () => {
     key.value = crypto.randomUUID();
@@ -233,10 +257,16 @@ if (order) {
     if (submit.disabled) return;
     submit.disabled = true;
     newKey.disabled = true;
+    if (buyer) buyer.disabled = true;
     result.textContent = 'Отправка…';
     try {
+      const payload = {
+        amount: Number(byId('amount').value), currency: byId('currency').value,
+        scenario: scenario.value, merchant_id: Number(byId('merchant').value),
+      };
+      if (buyer) payload.buyer_id = buyer.value;
       const response = await fetch(endpoint, {method:'POST', headers:{'Content-Type':'application/json','X-CSRFToken':csrf,'Idempotency-Key':key.value},
-        body:JSON.stringify({amount:Number(byId('amount').value),currency:byId('currency').value,scenario:scenario.value,merchant_id:Number(byId('merchant').value)})});
+        body:JSON.stringify(payload)});
       const item = await response.json();
       if (!response.ok) {
         const prefix = item.code === 'idempotency_conflict' ? 'Конфликт ключа · ' : '';
@@ -244,11 +274,13 @@ if (order) {
         return;
       }
       selected = item.id;
+      if (diagnostics) diagnostics.hidden = true;
       result.textContent = (response.status === 201 ? 'Платёж создан' : 'Повтор запроса · тот же платёж') + ' · ' + item.id.slice(0,8);
       refresh().catch(showError);
     } catch(error) {
       result.textContent = error.message;
     } finally {
+      if (buyer) buyer.disabled = false;
       newKey.disabled = false;
       submit.disabled = false;
     }
@@ -258,7 +290,7 @@ if (check) check.onclick = async () => {
   try { await api(endpoint+selected+'/reconcile/',{method:'POST',headers:{'X-CSRFToken':csrf}}); await loadDetail(); }
   catch(error) { showError(error); }
 };
-if (!administrator) setInterval(() => refresh().catch(showError),2000);
+if (!administrator || buyer) setInterval(() => refresh().catch(showError),2000);
 loadBalances();
 </script>
 {% endblock %}

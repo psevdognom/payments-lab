@@ -27,7 +27,7 @@ from . import balances, diagnostics, services
 from .forms import ProfileForm, StatisticsFilter
 from .models import AccountBalance, CURRENCIES, Payment, Profile, Role, Scenario, State
 from .permissions import is_lab_admin
-from .serializers import Callback, Order, PaymentView
+from .serializers import AdminOrder, BuyerSelection, Callback, Order, PaymentView
 from .throttles import MerchantThrottle
 
 log = logging.getLogger("payments.panel")
@@ -87,6 +87,10 @@ def recent_count(account, rows):
 def panel(request):
     administrator = is_lab_admin(request.user)
     account = None if administrator else get_object_or_404(Profile, user=request.user)
+    can_create = administrator or account.role == Role.BUYER
+    active_profiles = Profile.objects.filter(user__is_active=True).order_by("display_name", "pk")
+    buyers = active_profiles.filter(role=Role.BUYER).select_related("user") if administrator else ()
+    merchants = active_profiles.filter(role=Role.MERCHANT) if can_create else ()
     rows = visible_payments(request.user)
     page = payment_page(ordered_payments(rows), request.GET.get("page", 1)) if administrator else None
     return render(request, "payments/panel.html", {
@@ -95,8 +99,8 @@ def panel(request):
         "total": page.paginator.count if administrator else recent_count(account, rows),
         "scenarios": Scenario.choices, "states": State.choices,
         "currencies": CURRENCIES, "key": uuid.uuid4(),
-        "merchants": Profile.objects.filter(role=Role.MERCHANT, user__is_active=True).order_by("display_name", "pk")
-        if account and account.role == Role.BUYER else (),
+        "can_create": can_create, "buyers": buyers, "merchants": merchants,
+        "has_order_options": bool(merchants) and (not administrator or bool(buyers)),
     })
 
 
@@ -186,15 +190,19 @@ class PaymentsAPIView(APIView):
         return Response(PaymentView(rows, many=True).data)
 
     def post(self, request):
-        if is_lab_admin(request.user) or request.user.profile.role != Role.BUYER:
+        administrator = is_lab_admin(request.user)
+        if not administrator and request.user.profile.role != Role.BUYER:
             return Response({"detail": "Создание платежа доступно покупателю"}, status=403)
         key = request.headers.get("Idempotency-Key", "")
         if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,96}", key):
             return Response({"detail": "Нужен Idempotency-Key из 1–96 символов A–Z, a–z, 0–9, _, ., :, -"}, status=400)
-        form = Order(data=request.data)
+        form = (AdminOrder if administrator else Order)(data=request.data)
         form.is_valid(raise_exception=True)
+        order = dict(form.validated_data)
+        if not administrator:
+            order["buyer"] = request.user.profile
         try:
-            payment, created = services.create_payment(key, buyer=request.user.profile, **form.validated_data)
+            payment, created = services.create_payment(key, **order)
         except balances.InsufficientFunds as error:
             return Response({"code": "insufficient_funds", "detail": str(error)}, status=409)
         except services.Conflict as error:
@@ -208,9 +216,15 @@ class BalancesAPIView(APIView):
     permission_classes = [HasPaymentAccess]
 
     def get(self, request):
-        if is_lab_admin(request.user) or request.user.profile.role not in (Role.BUYER, Role.MERCHANT):
+        if is_lab_admin(request.user):
+            selection = BuyerSelection(data=request.query_params)
+            selection.is_valid(raise_exception=True)
+            account = selection.validated_data["buyer"]
+        else:
+            account = request.user.profile
+        if account.role not in (Role.BUYER, Role.MERCHANT):
             raise PermissionDenied
-        rows = {row.currency: row for row in AccountBalance.objects.filter(profile=request.user.profile)}
+        rows = {row.currency: row for row in AccountBalance.objects.filter(profile=account)}
         return Response([
             {"currency": currency, "available": str(rows[currency].available), "reserved": str(rows[currency].reserved)}
             if currency in rows else {"currency": currency, "available": "0", "reserved": "0"}
