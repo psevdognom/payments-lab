@@ -1,12 +1,18 @@
+import logging
 from functools import lru_cache
+from time import monotonic
 
 from celery import shared_task
 from django.conf import settings
 from pymongo import MongoClient
 
+from infrastructure.observability import log_event
+
 from . import topups
 from .models import Job
 from .services import execute
+
+log = logging.getLogger(__name__)
 
 
 @lru_cache(maxsize=1)
@@ -17,18 +23,36 @@ def audit_client():
 
 @shared_task
 def consume(job_id):
-    job = Job.objects.select_related("entry").get(pk=job_id)
+    started = monotonic()
+    fields = {"job_id": job_id}
+    try:
+        job = Job.objects.select_related("entry").get(pk=job_id)
+        fields.update(job_kind=job.kind, generation=job.generation)
+        if job.topup_id is not None:
+            fields["topup_id"] = str(job.topup_id)
+        elif job.payment_id is not None:
+            fields["payment_id"] = str(job.payment_id)
+        _consume(job, fields)
+    except Exception:
+        log_event(log, logging.ERROR, "job_failed", "Outbox job failed", exc_info=True,
+                  duration_ms=round((monotonic() - started) * 1000), **fields)
+        raise
+
+
+def _consume(job, fields):
     if job.done:
+        log_event(log, logging.DEBUG, "job_already_done", "Duplicate outbox delivery ignored", **fields)
         return
     if job.topup_id is not None:
         topups.execute(job)
         return
     if job.kind != "audit":
-        execute(job_id)
+        execute(job.pk)
         return
     entry = job.entry
     audit_client().payments.audit.update_one({"_id": entry.pk}, {"$setOnInsert": {
         "payment_id": str(job.payment_id), "state": entry.state,
         "reason": entry.reason, "created": entry.created,
     }}, upsert=True)
-    Job.objects.filter(pk=job_id).update(done=True)
+    Job.objects.filter(pk=job.pk).update(done=True)
+    log_event(log, logging.INFO, "audit_exported", "Payment history exported to MongoDB", entry_id=entry.pk, **fields)

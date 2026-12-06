@@ -221,14 +221,45 @@ docker compose exec mongo mongosh --quiet payments --eval 'db.audit.find().sort(
 
 ```sh
 docker compose logs -f web relay worker audit psp
-docker compose logs worker | grep 'payment=ВАШ-UUID'
+docker compose logs --no-log-prefix web relay worker audit psp | rg -F 'ВАШ-UUID'
 ```
 
-В строках переходов есть UUID платежа, поколение, состояние и причина. История в SQL фиксируется транзакционно. При заданном `SENTRY_DSN` SDK инициализируется в Django-процессах, включая relay и Celery. Ошибки задач и записи уровня ERROR попадают в настроенный проект Sentry. Таймаут из учебного сценария представлен как ожидаемый переход в журнале. Для подключения внесите DSN своего тестового проекта в `.env`, выполните `docker compose up -d --no-build`. Для отправки пробного события в **свой** проект выполните следующую команду.
+Каждая прикладная запись содержит `@timestamp`, `service.name`, `log.level`, `log.logger` и `event.action`. События одной операции связывают `payment_id` или `topup_id` и `job_id`. HTTP-ответ возвращает `X-Request-ID`, который можно найти в поле `request_id`. Переходы платежей и пополнений появляются в логах после коммита.
+
+| Уровень | Примеры |
+|---|---|
+| `DEBUG` | Чтение страниц, пропуск повторно доставленного задания |
+| `INFO` | Принята заявка, подтверждена публикация, завершена сверка или запись аудита |
+| `WARNING` | Таймаут PSP, конфликт ключа, недоступность Redis, запланированный повтор |
+| `ERROR` | Ошибка выполнения задачи, недопустимый переход состояния |
+| `CRITICAL` | Аварийная остановка процесса PSP |
+
+`LOG_LEVEL` управляет stdout, `SENTRY_LOG_LEVEL` управляет Sentry Logs. Оба по умолчанию `INFO`. Например, `LOG_LEVEL=DEBUG` и `SENTRY_LOG_LEVEL=WARNING` оставят подробности локально. Чтобы включить отправку во всех пяти Python-сервисах, добавьте `SENTRY_DSN` своего проекта в `.env` и выполните `docker compose up -d --no-build web worker audit relay psp`. Необработанные ошибки Django и Celery видны в Sentry Issues. Пример проверки доставки структурированного события в свой проект:
 
 ```sh
-docker compose exec web python manage.py shell -c "import sentry_sdk; print(sentry_sdk.capture_message('payments-lab smoke')); sentry_sdk.flush(timeout=5)"
+docker compose exec web python manage.py shell -c "import logging, sentry_sdk; from infrastructure.observability import log_event; log_event(logging.getLogger('payments.smoke'), logging.WARNING, 'sentry_smoke', 'Payments Lab Sentry check'); sentry_sdk.flush(timeout=5)"
 ```
+
+### Логи и метрики в Kibana
+
+```sh
+sh monitoring/init-env.sh
+docker compose --profile monitoring up -d --no-build
+docker compose --profile monitoring ps -a
+```
+
+Откройте [Kibana](http://127.0.0.1:5601/). Имя пользователя `elastic`, пароль `ELASTIC_PASSWORD` хранится в локальном `.env`. Порт меняется через `KIBANA_PORT`. Контейнеры настройки `elastic-setup`, `kibana-setup` и `metricbeat-setup` после загрузки конфигурации завершаются с кодом `0`. Elasticsearch и Logstash доступны во внутренней сети Compose. Профиль рассчитан на локальный стенд. Filebeat и Metricbeat используют сокет Docker для обнаружения контейнеров и сбора метрик.
+
+Откройте **Payments Lab logs** в Dashboards или выберите одноимённое представление в Discover. Поставьте временной диапазон, который включает прогон. Примеры KQL:
+
+```text
+payment_id: "ВАШ-UUID"
+topup_id: "ВАШ-UUID" and service.name: ("worker" or "psp" or "relay")
+log.level: ("warning" or "error" or "critical")
+event.action: "outbox_publish_failed"
+```
+
+Filebeat читает JSON из stdout контейнеров стенда и передаёт записи через Logstash в `logs-payments-lab`. Metricbeat отправляет метрики в `metricbeat-*` и загружает штатные дашборды контейнеров, PostgreSQL, RabbitMQ, Redis и MongoDB. В Discover с представлением `metricbeat-*` можно отфильтровать их по `event.module`. Данные и позиция чтения Filebeat сохраняются в именованных томах. Политика Elasticsearch удаляет сегменты логов и метрик через 14 дней после их ротации.
 
 ### Тесты и диагностика
 

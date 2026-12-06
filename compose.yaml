@@ -13,6 +13,23 @@ x-app: &app
     PSP_URL: http://psp:9000
     WEBHOOK_SECRET: ${WEBHOOK_SECRET:-change-this-local-lab-secret}
     SENTRY_DSN: ${SENTRY_DSN:-}
+    LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    SENTRY_LOG_LEVEL: ${SENTRY_LOG_LEVEL:-INFO}
+  labels:
+    payments-lab.log-source: "true"
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+x-monitoring: &monitoring
+  profiles: [monitoring]
+  networks: [monitoring]
+x-metricbeat: &metricbeat
+  <<: *monitoring
+  image: docker.elastic.co/beats/metricbeat:8.19.26
+  volumes:
+    - ./monitoring/metricbeat.yml:/usr/share/metricbeat/metricbeat.yml:ro
 services:
   postgres:
     image: postgres:16-alpine
@@ -75,10 +92,17 @@ services:
       LEDGER_PATH: /ledger/ledger.sqlite3
       CALLBACK_URL: http://web:8000/api/webhooks/psp/
       WEBHOOK_SECRET: ${WEBHOOK_SECRET:-change-this-local-lab-secret}
+      APP_SERVICE: psp
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      SENTRY_LOG_LEVEL: ${SENTRY_LOG_LEVEL:-INFO}
     volumes:
       - ledger:/ledger
   web:
     <<: *app
+    environment:
+      <<: *env
+      APP_SERVICE: web
     command: sh -c "python manage.py migrate --noinput && python manage.py runserver 0.0.0.0:8000 --noreload --nostatic"
     ports:
       - "127.0.0.1:${WEB_PORT:-8000}:8000"
@@ -92,7 +116,10 @@ services:
       retries: 40
   worker:
     <<: *app
-    command: celery -A config worker -Q payments -l INFO -c 2
+    environment:
+      <<: *env
+      APP_SERVICE: worker
+    command: celery -A config worker -Q payments -c 2
     depends_on:
       web:
         condition: service_healthy
@@ -102,7 +129,10 @@ services:
         condition: service_started
   audit:
     <<: *app
-    command: celery -A config worker -Q audit -l INFO -c 1
+    environment:
+      <<: *env
+      APP_SERVICE: audit
+    command: celery -A config worker -Q audit -c 1
     depends_on:
       web:
         condition: service_healthy
@@ -112,14 +142,140 @@ services:
         condition: service_started
   relay:
     <<: *app
+    environment:
+      <<: *env
+      APP_SERVICE: relay
     command: python manage.py relay
     depends_on:
       web:
         condition: service_healthy
       rabbit:
         condition: service_started
+  elasticsearch:
+    <<: *monitoring
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.26
+    environment:
+      discovery.type: single-node
+      node.store.allow_mmap: "false"
+      xpack.security.enabled: "true"
+      xpack.security.http.ssl.enabled: "false"
+      xpack.security.transport.ssl.enabled: "false"
+      ELASTIC_PASSWORD: ${ELASTIC_PASSWORD:-}
+      ES_JAVA_OPTS: -Xms1g -Xmx1g
+    volumes:
+      - elasticdata:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "test -n \"$$ELASTIC_PASSWORD\" && curl -fsS -u \"elastic:$$ELASTIC_PASSWORD\" 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=3s' > /dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+  elastic-setup:
+    <<: *monitoring
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.26
+    entrypoint: ["bash", "/setup/init-elasticsearch.sh"]
+    environment:
+      ELASTIC_PASSWORD: ${ELASTIC_PASSWORD:-}
+      KIBANA_SYSTEM_PASSWORD: ${KIBANA_SYSTEM_PASSWORD:-}
+      ELASTIC_WRITER_PASSWORD: ${ELASTIC_WRITER_PASSWORD:-}
+    volumes:
+      - ./monitoring:/setup:ro
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+  kibana:
+    <<: *monitoring
+    image: docker.elastic.co/kibana/kibana:8.19.26
+    networks: [monitoring, monitoring-ui]
+    environment:
+      ELASTICSEARCH_HOSTS: '["http://elasticsearch:9200"]'
+      ELASTICSEARCH_USERNAME: kibana_system
+      ELASTICSEARCH_PASSWORD: ${KIBANA_SYSTEM_PASSWORD:-}
+      XPACK_ENCRYPTEDSAVEDOBJECTS_ENCRYPTIONKEY: ${KIBANA_ENCRYPTION_KEY:-}
+      TELEMETRY_ENABLED: "false"
+    ports:
+      - "127.0.0.1:${KIBANA_PORT:-5601}:5601"
+    depends_on:
+      elastic-setup:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:5601/api/status"]
+      interval: 5s
+      timeout: 5s
+      retries: 36
+  kibana-setup:
+    <<: *monitoring
+    image: docker.elastic.co/kibana/kibana:8.19.26
+    entrypoint: ["/usr/share/kibana/node/glibc-217/bin/node", "/setup/init-kibana.mjs"]
+    environment:
+      ELASTIC_PASSWORD: ${ELASTIC_PASSWORD:-}
+    volumes:
+      - ./monitoring:/setup:ro
+    depends_on:
+      kibana:
+        condition: service_healthy
+  logstash:
+    <<: *monitoring
+    image: docker.elastic.co/logstash/logstash:8.19.26
+    environment:
+      ELASTIC_WRITER_PASSWORD: ${ELASTIC_WRITER_PASSWORD:-}
+      LS_JAVA_OPTS: -Xms512m -Xmx512m
+      XPACK_MONITORING_ENABLED: "false"
+      QUEUE_TYPE: persisted
+      QUEUE_MAX_BYTES: 256mb
+    volumes:
+      - ./monitoring/logstash.conf:/usr/share/logstash/pipeline/logstash.conf:ro
+      - logstashdata:/usr/share/logstash/data
+    depends_on:
+      elastic-setup:
+        condition: service_completed_successfully
+  filebeat:
+    <<: *monitoring
+    image: docker.elastic.co/beats/filebeat:8.19.26
+    user: root
+    command: ["-e", "--strict.perms=false"]
+    environment:
+      PAYMENTS_COMPOSE_PROJECT: ${COMPOSE_PROJECT_NAME:-payments-lab}
+    volumes:
+      - ./monitoring/filebeat.yml:/usr/share/filebeat/filebeat.yml:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - filebeatdata:/usr/share/filebeat/data
+    depends_on:
+      logstash:
+        condition: service_started
+  metricbeat-setup:
+    <<: *metricbeat
+    command: ["setup", "-e", "--strict.perms=false"]
+    environment:
+      ELASTIC_USER: elastic
+      ELASTIC_WRITER_PASSWORD: ${ELASTIC_PASSWORD:-}
+      PAYMENTS_COMPOSE_PROJECT: ${COMPOSE_PROJECT_NAME:-payments-lab}
+    depends_on:
+      kibana:
+        condition: service_healthy
+  metricbeat:
+    <<: *metricbeat
+    user: root
+    command: ["-e", "--strict.perms=false", "-E", "setup.ilm.check_exists=false", "-E", "setup.template.enabled=false"]
+    networks: [default, monitoring]
+    environment:
+      ELASTIC_WRITER_PASSWORD: ${ELASTIC_WRITER_PASSWORD:-}
+      PAYMENTS_COMPOSE_PROJECT: ${COMPOSE_PROJECT_NAME:-payments-lab}
+    volumes:
+      - ./monitoring/metricbeat.yml:/usr/share/metricbeat/metricbeat.yml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    depends_on:
+      metricbeat-setup:
+        condition: service_completed_successfully
+networks:
+  monitoring:
+    internal: true
+  monitoring-ui:
 volumes:
   pgdata:
   rabbitdata:
   auditdata:
   ledger:
+  elasticdata:
+  filebeatdata:
+  logstashdata:

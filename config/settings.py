@@ -1,7 +1,7 @@
 import os
 from pathlib import Path
 
-import sentry_sdk
+from infrastructure.observability import init_sentry, logging_config, service_name
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "local-demo-only")
@@ -19,6 +19,7 @@ INSTALLED_APPS = [
     "payments",
 ]
 MIDDLEWARE = [
+    "config.middleware.log_requests",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -63,6 +64,8 @@ CELERY_TASK_REJECT_ON_WORKER_LOST = True
 CELERY_TASK_IGNORE_RESULT = True
 CELERY_WORKER_PREFETCH_MULTIPLIER = 1
 CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
+CELERY_WORKER_HIJACK_ROOT_LOGGER = False
+CELERY_WORKER_REDIRECT_STDOUTS = False
 PSP_URL = os.getenv("PSP_URL", "http://localhost:9000")
 WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "change-this-local-lab-secret")
 MONGO_URL = os.getenv("MONGO_URL", "mongodb://localhost:27017")
@@ -74,27 +77,5 @@ CACHES = {
         "OPTIONS": {"socket_timeout": 0.25, "socket_connect_timeout": 0.25},
     },
 }
-LOGGING = {
-    "version": 1, "disable_existing_loggers": False,
-    "formatters": {"event": {"format": "{asctime} {levelname} {name} {message}", "style": "{"}},
-    "handlers": {"stdout": {"class": "logging.StreamHandler", "formatter": "event", "stream": "ext://sys.stdout"}},
-    "loggers": {
-        "payments": {"handlers": ["stdout"], "level": "INFO", "propagate": False},
-        "infrastructure.rabbit": {"handlers": ["stdout"], "level": "INFO", "propagate": False},
-    },
-}
-
-
-def _before_send_log(log, _hint):
-    attributes = log["attributes"]
-    if attributes.get("event") and attributes.get("logger.name") in {
-        "infrastructure.rabbit", "payments.relay", "payments.flow", "payments.panel",
-    }:
-        return log
-    return None
-
-
-if os.getenv("SENTRY_DSN"):
-    sentry_sdk.init(dsn=os.environ["SENTRY_DSN"], environment="payments-lab", enable_logs=True,
-                    before_send_log=_before_send_log, traces_sample_rate=0.1,
-                    send_default_pii=False, include_local_variables=False)
+LOGGING = logging_config(service_name())
+init_sentry(service_name(), django=True)

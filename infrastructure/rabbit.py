@@ -5,11 +5,13 @@ from aio_pika import connect_robust
 from aio_pika.abc import AbstractRobustConnection
 from django.conf import settings
 
+from infrastructure.observability import log_event
+
 log = logging.getLogger(__name__)
 
 
 def _log_reconnect(_connection: AbstractRobustConnection) -> None:
-    log.info("RabbitMQ reconnected", extra={"event": "rabbitmq_reconnected"})
+    log_event(log, logging.INFO, "rabbitmq_reconnected", "RabbitMQ reconnected")
 
 
 class _RabbitClient:
@@ -25,14 +27,12 @@ class _RabbitClient:
                 try:
                     connection = await connect_robust(settings.CELERY_BROKER_URL, timeout=5)
                 except Exception as error:
-                    log.warning("RabbitMQ connection failed", extra={
-                        "event": "rabbitmq_connection_failed",
-                        "error_type": type(error).__name__,
-                    })
+                    log_event(log, logging.WARNING, "rabbitmq_connection_failed", "RabbitMQ connection failed",
+                              error_type=type(error).__name__)
                     raise
                 connection.reconnect_callbacks.add(_log_reconnect)
                 self._connection = connection
-                log.info("RabbitMQ connected", extra={"event": "rabbitmq_connected"})
+                log_event(log, logging.INFO, "rabbitmq_connected", "RabbitMQ connected")
             return self._connection
 
     async def close(self) -> None:
@@ -40,7 +40,7 @@ class _RabbitClient:
             if self._connection is not None:
                 await self._connection.close()
                 self._connection = None
-                log.info("RabbitMQ closed", extra={"event": "rabbitmq_closed"})
+                log_event(log, logging.INFO, "rabbitmq_closed", "RabbitMQ connection closed")
 
 
 rabbit_client = _RabbitClient()

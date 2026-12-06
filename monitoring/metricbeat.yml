@@ -1,0 +1,37 @@
+metricbeat.modules:
+  - module: docker
+    metricsets: [container, cpu, memory]
+    hosts: ["unix:///var/run/docker.sock"]
+    labels.dedot: true
+    period: 15s
+    processors:
+      - drop_event:
+          when.not.equals:
+            docker.container.labels.com_docker_compose_project: "${PAYMENTS_COMPOSE_PROJECT}"
+  - module: postgresql
+    metricsets: [database, bgwriter]
+    hosts: ["postgres://postgres:5432/payments?sslmode=disable"]
+    username: lab
+    password: lab-local
+    period: 15s
+  - module: rabbitmq
+    metricsets: [node, queue]
+    hosts: ["http://rabbit:15672"]
+    username: lab
+    password: lab-local
+    period: 15s
+  - module: redis
+    metricsets: [info, keyspace]
+    hosts: ["redis://redis:6379"]
+    period: 15s
+  - module: mongodb
+    metricsets: [status, dbstats]
+    hosts: ["mongodb://mongo:27017/?directConnection=true"]
+    period: 15s
+
+setup.ilm.policy_name: payments-lab-retention
+setup.kibana.host: "http://kibana:5601"
+output.elasticsearch:
+  hosts: ["http://elasticsearch:9200"]
+  username: "${ELASTIC_USER:payments_monitoring_writer}"
+  password: "${ELASTIC_WRITER_PASSWORD}"

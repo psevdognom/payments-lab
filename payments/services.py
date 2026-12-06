@@ -1,8 +1,11 @@
 import logging
 from datetime import timedelta
+from functools import partial
 
 from django.db import transaction
 from django.utils import timezone
+
+from infrastructure.observability import log_event
 
 from . import balances, gateway
 from .models import Entry, Job, Payment, Receipt, State
@@ -29,12 +32,9 @@ def _validate_transition(payment, state):
         return
     reason = ("Противоречащий финальный статус" if payment.state in FINAL
               else f"Недопустимый переход платежа из {payment.state} в {state}")
-    log.error("invalid_payment_transition payment=%s generation=%s from_state=%s to_state=%s",
-              payment.pk, payment.generation, payment.state, state, extra={
-                  "event": "invalid_payment_transition", "payment_id": str(payment.pk),
-                  "generation": payment.generation, "from_state": str(payment.state), "to_state": str(state),
-                  "reason": reason,
-              })
+    log_event(log, logging.ERROR, "invalid_payment_transition", "Invalid payment transition",
+              payment_id=str(payment.pk), generation=payment.generation, from_state=str(payment.state),
+              to_state=str(state), reason=reason)
     raise Conflict(reason)
 
 
@@ -46,10 +46,10 @@ def record(payment, state, reason):
     payment.save()
     entry = Entry.objects.create(payment=payment, state=state, reason=reason)
     Job.objects.create(payment=payment, kind="audit", entry=entry)
-    log.info("payment=%s generation=%s state=%s reason=%s", payment.pk, payment.generation, state, reason, extra={
-        "event": "payment_transition", "payment_id": str(payment.pk), "generation": payment.generation,
-        "state": str(state), "reason": reason,
-    })
+    level = logging.WARNING if state == State.REVIEW else logging.INFO
+    transaction.on_commit(partial(log_event, log, level, "payment_transition", "Payment state committed",
+                                  payment_id=str(payment.pk), generation=payment.generation, state=str(state),
+                                  reason=reason, entry_id=entry.pk))
 
 
 def schedule(payment, kind, delay=0):
@@ -83,6 +83,8 @@ def claim(job_id):
     payment = Payment.objects.select_for_update().get(pk=pointer.payment_id)
     job = Job.objects.get(pk=job_id)
     if job.done or job.due > timezone.now() or job.generation != payment.generation:
+        log_event(log, logging.DEBUG, "payment_job_skipped", "Payment job not eligible for execution",
+                  job_id=job.pk, payment_id=str(payment.pk), generation=job.generation, job_kind=job.kind)
         return None
     invalidate(payment)
     if job.kind == "charge":
@@ -106,6 +108,8 @@ def finish(payment_id, generation, action, result):
             _validate_transition(payment, result.outcome)
         return
     if payment.generation != generation:
+        log_event(log, logging.DEBUG, "payment_result_stale", "Stale PSP result ignored",
+                  payment_id=str(payment.pk), generation=generation, action=action)
         return
     invalidate(payment)
     if result.outcome in FINAL:
@@ -161,6 +165,9 @@ def accept_event(data):
     if not fresh:
         receipt.deliveries += 1
         receipt.save(update_fields=["deliveries"])
+        transaction.on_commit(partial(log_event, log, logging.INFO, "webhook_duplicate", "Webhook delivery repeated",
+                                      payment_id=str(payment.pk), event_id=str(receipt.event_id),
+                                      attempt=receipt.deliveries))
         return False
     if payment.state in FINAL:
         if payment.state != data["state"]:
@@ -168,4 +175,6 @@ def accept_event(data):
     else:
         invalidate(payment)
         record(payment, data["state"], "Подтверждение webhook")
+    transaction.on_commit(partial(log_event, log, logging.INFO, "webhook_accepted", "Webhook delivery committed",
+                                  payment_id=str(payment.pk), event_id=str(receipt.event_id), state=str(data["state"])))
     return True

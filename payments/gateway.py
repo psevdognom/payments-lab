@@ -1,7 +1,20 @@
+import logging
 from dataclasses import dataclass
+from time import monotonic
 
 import requests
 from django.conf import settings
+
+from infrastructure.observability import log_event
+
+log = logging.getLogger(__name__)
+
+
+def _log_request(started, *, status_code=None, error=None, **fields):
+    level = logging.WARNING if error or status_code == 429 or (status_code and status_code >= 500) else logging.INFO
+    log_event(log, level, "psp_request", "PSP request completed", status_code=status_code,
+              error_type=type(error).__name__ if error else None,
+              duration_ms=round((monotonic() - started) * 1000), **fields)
 
 
 @dataclass(frozen=True)
@@ -13,6 +26,8 @@ class Result:
 
 def contact(payment, action):
     endpoint = f"{settings.PSP_URL}/charges/{payment.pk}"
+    started = monotonic()
+    fields = {"payment_id": str(payment.pk), "action": action, "generation": payment.generation}
     try:
         if action == "charge":
             response = requests.post(endpoint, json={
@@ -20,6 +35,7 @@ def contact(payment, action):
             }, timeout=(1, 1.5))
         else:
             response = requests.get(endpoint, timeout=(1, 1.5))
+        _log_request(started, status_code=response.status_code, **fields)
         if response.status_code == 404 and action != "charge":
             return Result("missing", "PSP не нашёл списание")
         if response.status_code == 429:
@@ -33,40 +49,54 @@ def contact(payment, action):
             if (data.get("payment_id") == str(payment.pk) and data.get("amount") == payment.amount
                     and data.get("currency") == payment.currency and data.get("state") in ("succeeded", "declined")):
                 return Result(data["state"], f"PSP HTTP {response.status_code}")
+        log_event(log, logging.WARNING, "psp_unexpected_response", "Unexpected payment response from PSP",
+                  status_code=response.status_code, **fields)
         return Result("unknown", "Неожиданный ответ PSP")
-    except requests.Timeout:
+    except requests.Timeout as error:
+        _log_request(started, error=error, outcome="timeout", **fields)
         return Result("unknown", "Таймаут PSP")
-    except (requests.RequestException, ValueError, AttributeError):
+    except (requests.RequestException, ValueError, AttributeError) as error:
+        _log_request(started, error=error, outcome="unknown", **fields)
         return Result("unknown", "Ошибка связи или формата PSP")
 
 
 def submit_topup(topup):
     endpoint = f"{settings.PSP_URL}/topups/{topup.pk}"
+    started = monotonic()
+    fields = {"topup_id": str(topup.pk), "action": "submit"}
     try:
         response = requests.post(
             endpoint,
             json={"amount": topup.amount, "currency": topup.currency, "scenario": topup.scenario},
             headers={"Idempotency-Key": str(topup.pk)}, timeout=(1, 1.5), allow_redirects=False,
         )
+        _log_request(started, status_code=response.status_code, **fields)
         return f"Отправка в PSP · HTTP {response.status_code}"
-    except requests.Timeout:
+    except requests.Timeout as error:
+        _log_request(started, error=error, outcome="timeout", **fields)
         return "Таймаут отправки в PSP"
-    except requests.RequestException:
+    except requests.RequestException as error:
+        _log_request(started, error=error, outcome="unknown", **fields)
         return "Ошибка отправки в PSP"
 
 
 def verify_topup(topup):
     endpoint = f"{settings.PSP_URL}/topups/{topup.pk}"
+    started = monotonic()
+    fields = {"topup_id": str(topup.pk), "action": "verify"}
     try:
         response = requests.get(endpoint, timeout=(1, 1.5), allow_redirects=False)
+        _log_request(started, status_code=response.status_code, **fields)
         if response.status_code == 404:
             return Result("missing", "PSP ещё не нашёл пополнение")
         if response.status_code != 200:
             return Result("unknown", f"Сверка PSP · HTTP {response.status_code}")
         data = response.json()
-    except requests.Timeout:
+    except requests.Timeout as error:
+        _log_request(started, error=error, outcome="timeout", **fields)
         return Result("unknown", "Таймаут сверки PSP")
-    except (requests.RequestException, ValueError):
+    except (requests.RequestException, ValueError) as error:
+        _log_request(started, error=error, outcome="unknown", **fields)
         return Result("unknown", "Ошибка связи или формата PSP")
 
     if not isinstance(data, dict) or (
@@ -76,6 +106,7 @@ def verify_topup(topup):
         or data.get("currency") != topup.currency
         or data.get("state") not in ("succeeded", "declined")
     ):
+        log_event(log, logging.WARNING, "psp_unexpected_response", "Unexpected top-up response from PSP", **fields)
         return Result("unknown", "Расхождение реквизитов или статуса PSP")
     reason = "PSP подтвердил поступление" if data["state"] == "succeeded" else "PSP подтвердил отказ"
     return Result(data["state"], reason)

@@ -1,11 +1,16 @@
+import logging
+
 from redis.exceptions import RedisError
 from rest_framework.exceptions import APIException
 from rest_framework.throttling import BaseThrottle
 
+from infrastructure.observability import log_event
 from infrastructure.rate_limit import RateLimitService
 
 from .models import Role
 from .permissions import is_lab_admin
+
+log = logging.getLogger(__name__)
 
 
 class RateLimiterUnavailable(APIException):
@@ -31,8 +36,13 @@ class MerchantThrottle(BaseThrottle):
                 window=60,
             )
         except RedisError as exc:
+            log_event(log, logging.WARNING, "rate_limiter_unavailable", "Redis rate limiter failed",
+                      error_type=type(exc).__name__)
             raise RateLimiterUnavailable() from exc
 
+        if not self.result.allowed:
+            log_event(log, logging.WARNING, "rate_limit_exceeded", "Merchant payment list rate limit exceeded",
+                      delay_seconds=self.result.retry_after)
         return self.result.allowed
 
     def wait(self):

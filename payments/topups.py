@@ -1,7 +1,11 @@
+import logging
 from datetime import timedelta
+from functools import partial
 
 from django.db import transaction
 from django.utils import timezone
+
+from infrastructure.observability import log_event
 
 from . import balances, gateway
 from .models import BrokerFault, Job, TopUp, TopUpState, TopUpStep
@@ -10,6 +14,7 @@ from .services import Conflict
 SUBMIT = "submit"
 VERIFY = "verify"
 RETRY_SECONDS = 5
+log = logging.getLogger(__name__)
 
 
 @transaction.atomic
@@ -19,8 +24,10 @@ def create_topup(key, amount, currency, scenario, *, buyer, broker_fault=BrokerF
     if any(getattr(topup, field) != value for field, value in details.items()):
         raise Conflict("Этот ключ уже использован с другими параметрами")
     if created:
-        Job.objects.create(topup=topup, kind=SUBMIT)
+        job = Job.objects.create(topup=topup, kind=SUBMIT)
         TopUpStep.objects.create(topup=topup, kind=TopUpStep.Kind.ACCEPTED, reason="Заявка поставлена в очередь")
+        transaction.on_commit(partial(log_event, log, logging.INFO, "topup_accepted", "Top-up queued",
+                                      topup_id=str(topup.pk), job_id=job.pk, state=str(topup.state)))
     return topup, created
 
 
@@ -34,6 +41,8 @@ def _broker_stage_ready(job, topup):
 
 def execute(job):
     if job.done or job.due > timezone.now():
+        log_event(log, logging.DEBUG, "topup_job_skipped", "Top-up job not eligible for execution",
+                  topup_id=str(job.topup_id), job_id=job.pk, generation=job.generation)
         return
     topup = job.topup
     if topup.broker_fault == job.kind and not _broker_stage_ready(job, topup):
@@ -49,6 +58,8 @@ def execute(job):
 def finish(job_id, generation, result):
     job = Job.objects.select_for_update().get(pk=job_id)
     if job.done or job.generation != generation:
+        log_event(log, logging.DEBUG, "topup_result_stale", "Stale top-up result ignored",
+                  topup_id=str(job.topup_id), job_id=job.pk, generation=generation)
         return
     topup = TopUp.objects.select_for_update().get(pk=job.topup_id)
     topup.state = TopUpState.CHECKING
@@ -58,6 +69,8 @@ def finish(job_id, generation, result):
             balances.fund(topup.buyer, topup.currency, topup.amount)
         except balances.BalanceLimitExceeded:
             topup.reason = "PSP подтвердил оплату. Достигнут предел баланса"
+            log_event(log, logging.WARNING, "topup_balance_limit", "Top-up reached the balance limit",
+                      topup_id=str(topup.pk), job_id=job.pk, generation=generation)
         else:
             topup.state = TopUpState.SUCCEEDED
     elif job.kind == VERIFY and result.outcome == TopUpState.DECLINED:
@@ -75,3 +88,6 @@ def finish(job_id, generation, result):
         job.due = job.publish_after = timezone.now() + timedelta(seconds=delay)
         job.generation += 1
     job.save(update_fields=["done", "kind", "due", "publish_after", "generation"])
+    transaction.on_commit(partial(log_event, log, logging.INFO, "topup_transition", "Top-up step committed",
+                                  topup_id=str(topup.pk), job_id=job.pk, generation=generation, action=str(kind),
+                                  state=str(topup.state), outcome=result.outcome, reason=topup.reason))

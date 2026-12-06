@@ -12,6 +12,9 @@ from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import requests
+import sentry_sdk
+
+from infrastructure.observability import configure_logging, init_sentry, log_event, service_name
 
 LEDGER = os.getenv("LEDGER_PATH", "ledger.sqlite3")
 SECRET = os.getenv("WEBHOOK_SECRET", "change-this-local-lab-secret")
@@ -113,21 +116,26 @@ def send_next():
             })
             response.raise_for_status()
         except requests.RequestException as error:
-            log.warning("webhook=%s delivery=%s", event["event_id"], type(error).__name__)
             delay = min(60, 2 ** min(6, event["failures"]))
+            log_event(log, logging.WARNING, "webhook_delivery_failed", "Mock PSP webhook delivery will be retried",
+                      payment_id=event["payment_id"], event_id=event["event_id"], error_type=type(error).__name__,
+                      attempt=event["failures"] + 1, delay_seconds=delay)
             connection.execute("UPDATE callbacks SET due=?,failures=failures+1 WHERE event_id=?",
                                (time.time() + delay, event["event_id"]))
         else:
             connection.execute("UPDATE callbacks SET remaining=remaining-1,due=? WHERE event_id=?",
                                (time.time() + 1, event["event_id"]))
+            log_event(log, logging.INFO, "webhook_delivered", "Mock PSP delivered webhook",
+                      payment_id=event["payment_id"], event_id=event["event_id"], status_code=response.status_code)
 
 
 def deliver():
     while True:
         try:
             send_next()
-        except sqlite3.Error:
-            log.exception("Ошибка реестра webhook")
+        except sqlite3.Error as error:
+            log_event(log, logging.ERROR, "webhook_ledger_failed", "Mock PSP webhook ledger failed", exc_info=True)
+            sentry_sdk.capture_exception(error)
         time.sleep(0.4)
 
 
@@ -136,6 +144,13 @@ class Handler(BaseHTTPRequestHandler):
         if not self.path.startswith(prefix):
             raise ValueError
         return str(uuid.UUID(self.path[len(prefix):]))
+
+    def log_message(self, fmt, *args):
+        # reply logs the validated route and identifiers instead of the raw request line.
+        pass
+
+    def log_error(self, fmt, *args):
+        log_event(log, logging.WARNING, "psp_http_rejected", "Mock PSP rejected malformed HTTP")
 
     def operation_data(self, scenarios):
         size = int(self.headers.get("Content-Length", "0"))
@@ -147,8 +162,11 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError
         return data
 
-    def reply(self, code, payload):
+    def reply(self, code, payload, **operation):
         body = json.dumps(payload).encode()
+        level = logging.WARNING if code >= 500 or code in (400, 409, 429) else logging.INFO
+        log_event(log, level, "psp_http_response", "Mock PSP produced response", status_code=code,
+                  http_method=self.command, state=payload.get("state"), **operation)
         try:
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
@@ -158,14 +176,16 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
-            pass
+            log_event(log, logging.DEBUG, "psp_client_disconnected", "Mock PSP client disconnected", **operation)
 
     def do_GET(self):
         try:
             if self.path.startswith("/topups/"):
-                self.reply(*lookup_topup(self.identifier("/topups/")))
+                topup_id = self.identifier("/topups/")
+                self.reply(*lookup_topup(topup_id), topup_id=topup_id, route="/topups/{topup_id}")
             else:
-                self.reply(*lookup(self.identifier("/charges/")))
+                payment_id = self.identifier("/charges/")
+                self.reply(*lookup(payment_id), payment_id=payment_id, route="/charges/{payment_id}")
         except ValueError:
             self.reply(404, {"error": "unknown resource"})
 
@@ -181,8 +201,10 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(400, {"error": "invalid charge"})
             return
         if slow:
+            log_event(log, logging.WARNING, "psp_response_delayed", "Mock PSP simulates a payment timeout",
+                      payment_id=payment_id)
             time.sleep(3)
-        self.reply(code, payload)
+        self.reply(code, payload, payment_id=payment_id, route="/charges/{payment_id}")
 
     def post_topup(self):
         try:
@@ -195,12 +217,27 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(400, {"error": "invalid topup"})
             return
         if slow:
+            log_event(log, logging.WARNING, "psp_response_delayed", "Mock PSP simulates a top-up timeout",
+                      topup_id=topup_id)
             time.sleep(3)
-        self.reply(code, payload)
+        self.reply(code, payload, topup_id=topup_id, route="/topups/{topup_id}")
+
+
+class PSPServer(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        log_event(log, logging.ERROR, "psp_handler_failed", "Mock PSP HTTP handler failed", exc_info=True)
+        sentry_sdk.capture_exception()
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO)
-    initialize()
-    threading.Thread(target=deliver, daemon=True).start()
-    ThreadingHTTPServer(("0.0.0.0", 9000), Handler).serve_forever()
+    configure_logging(service_name("psp"))
+    init_sentry(service_name("psp"))
+    try:
+        initialize()
+        with PSPServer(("0.0.0.0", 9000), Handler) as server:
+            threading.Thread(target=deliver, daemon=True).start()
+            log_event(log, logging.INFO, "psp_started", "Mock PSP listening")
+            server.serve_forever()
+    except Exception:
+        log_event(log, logging.CRITICAL, "psp_stopped_unexpectedly", "Mock PSP stopped unexpectedly", exc_info=True)
+        raise

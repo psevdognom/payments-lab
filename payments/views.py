@@ -25,6 +25,8 @@ from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from infrastructure.observability import log_event
+
 from . import balances, diagnostics, services, topups
 from .forms import ProfileForm, StatisticsFilter
 from .models import (
@@ -99,8 +101,9 @@ def recent_count(account, rows):
     key = f"lab:payments:total:{account.pk}"
     try:
         value = cache.get(key)
-    except RedisError:
-        log.warning("redis_unavailable action=panel_count")
+    except RedisError as error:
+        log_event(log, logging.WARNING, "redis_unavailable", "Redis panel cache read failed",
+                  action="panel_count_read", error_type=type(error).__name__)
         return rows.count()
     if value is not None:
         return value
@@ -108,8 +111,9 @@ def recent_count(account, rows):
     total = rows.count()
     try:
         cache.set(key, total, timeout=5)
-    except RedisError:
-        log.warning("redis_unavailable action=panel_count")
+    except RedisError as error:
+        log_event(log, logging.WARNING, "redis_unavailable", "Redis panel cache write failed",
+                  action="panel_count_write", error_type=type(error).__name__)
     return total
 
 
@@ -260,9 +264,13 @@ class PaymentsAPIView(APIView):
         try:
             payment, created = services.create_payment(key, **order)
         except balances.InsufficientFunds as error:
+            log_event(log, logging.INFO, "payment_insufficient_funds", "Payment rejected for insufficient funds")
             return Response({"code": "insufficient_funds", "detail": str(error)}, status=409)
         except services.Conflict as error:
+            log_event(log, logging.WARNING, "payment_idempotency_conflict", "Payment idempotency conflict")
             return Response({"code": "idempotency_conflict", "detail": str(error)}, status=409)
+        if not created:
+            log_event(log, logging.INFO, "payment_replayed", "Payment request replayed", payment_id=str(payment.pk))
         return Response(PaymentView(payment).data, status=201 if created else 200)
 
 
@@ -305,7 +313,10 @@ class TopUpsAPIView(APIView):
         try:
             topup, created = topups.create_topup(key, **order)
         except services.Conflict as error:
+            log_event(log, logging.WARNING, "topup_idempotency_conflict", "Top-up idempotency conflict")
             return Response({"code": "idempotency_conflict", "detail": str(error)}, status=409)
+        if not created:
+            log_event(log, logging.INFO, "topup_replayed", "Top-up request replayed", topup_id=str(topup.pk))
         return Response(TopUpView(topup).data, status=201 if created else 200)
 
 
@@ -358,6 +369,8 @@ class PaymentReconcileAPIView(APIView):
             services.reconcile(payment_id)
         except services.Conflict as error:
             return Response({"detail": str(error)}, status=409)
+        log_event(log, logging.INFO, "payment_reconcile_requested", "Payment reconciliation requested",
+                  payment_id=str(payment_id))
         return Response({"detail": "Сверка поставлена в очередь"}, status=202)
 
 
@@ -369,9 +382,11 @@ class PSPWebhookAPIView(APIView):
     def post(self, request):
         stamp = request.headers.get("X-Timestamp", "")
         if not re.fullmatch(r"[0-9]{1,12}", stamp) or abs(time.time() - int(stamp)) > 300:
+            log_event(log, logging.WARNING, "webhook_rejected", "Webhook timestamp rejected", reason="invalid_timestamp")
             return Response(status=403)
         expected = hmac.new(settings.WEBHOOK_SECRET.encode(), stamp.encode() + b"." + request.body, hashlib.sha256)
         if not hmac.compare_digest(expected.hexdigest().encode(), request.headers.get("X-Signature", "").encode()):
+            log_event(log, logging.WARNING, "webhook_rejected", "Webhook signature rejected", reason="invalid_signature")
             return Response(status=403)
         form = Callback(data=request.data)
         form.is_valid(raise_exception=True)
@@ -380,11 +395,9 @@ class PSPWebhookAPIView(APIView):
         except Payment.DoesNotExist:
             return Response(status=404)
         except services.Conflict as error:
-            log.warning("webhook_conflict event=%s reason=%s", form.validated_data["event_id"], error, extra={
-                "event": "webhook_conflict", "event_id": str(form.validated_data["event_id"]),
-                "payment_id": str(form.validated_data["payment_id"]), "state": str(form.validated_data["state"]),
-                "reason": str(error),
-            })
+            log_event(log, logging.WARNING, "webhook_conflict", "Webhook delivery conflicted with payment state",
+                      event_id=str(form.validated_data["event_id"]), payment_id=str(form.validated_data["payment_id"]),
+                      state=str(form.validated_data["state"]), reason=str(error))
             return Response({"detail": str(error)}, status=409)
         return Response({"duplicate": not fresh})
 

@@ -163,11 +163,10 @@ class APIContracts(PaymentFixtures):
         self.assertEqual(response.status_code, 409)
         self.assertEqual(response.data["detail"], "Противоречащий финальный статус")
         self.assertEqual(len(logs.records), 1)
-        self.assertIn(f"payment={payment.pk} generation={generation} from_state=declined to_state=succeeded",
-                      logs.output[0])
         self.assertEqual(logs.records[0].event, "invalid_payment_transition")
         self.assertEqual(logs.records[0].payment_id, str(payment.pk))
         self.assertEqual(logs.records[0].generation, generation)
+        self.assertEqual((logs.records[0].from_state, logs.records[0].to_state), ("declined", "succeeded"))
         self.assertFalse(Receipt.objects.filter(pk=event).exists())
         payment.refresh_from_db()
         self.assertEqual((payment.state, payment.generation), (State.DECLINED, generation))
@@ -178,12 +177,21 @@ class APIContracts(PaymentFixtures):
 
 class DurableFlow(PaymentFixtures):
     def test_atomic_creation_rolls_back(self):
-        with patch("payments.services.schedule", side_effect=RuntimeError), self.assertRaises(RuntimeError):
-            self.order()
+        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+            with patch("payments.services.schedule", side_effect=RuntimeError), self.assertRaises(RuntimeError):
+                self.order()
+        self.assertEqual(callbacks, [])
         self.assertFalse(Payment.objects.exists())
         self.assertFalse(Entry.objects.exists())
         self.assertFalse(Job.objects.exists())
         self.assertEqual(amounts(self.buyer), (25000, 0))
+
+    def test_committed_creation_has_structured_transition(self):
+        with self.assertLogs("payments.flow", level="INFO") as logs, self.captureOnCommitCallbacks(execute=True):
+            payment = self.order()
+        record, = logs.records
+        self.assertEqual((record.event, record.payment_id, record.state),
+                         ("payment_transition", str(payment.pk), State.PENDING))
 
     def test_funding_command_credits_a_buyer(self):
         stdout = StringIO()
@@ -249,8 +257,9 @@ class DurableFlow(PaymentFixtures):
             with self.subTest(generation=response_generation):
                 with self.assertLogs("payments.flow", level="ERROR") as logs, self.assertRaises(services.Conflict):
                     services.finish(payment.pk, response_generation, action, Result(State.SUCCEEDED, "Успех PSP"))
-                self.assertIn(f"payment={payment.pk} generation={generation} from_state=declined to_state=succeeded",
-                              logs.output[0])
+                record = logs.records[0]
+                self.assertEqual((record.payment_id, record.generation), (str(payment.pk), generation))
+                self.assertEqual((record.from_state, record.to_state), ("declined", "succeeded"))
 
         with self.assertNoLogs("payments.flow", level="ERROR"):
             services.finish(payment.pk, claimed.generation, action, Result(State.DECLINED, "Повтор отказа PSP"))

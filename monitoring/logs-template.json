@@ -1,0 +1,18 @@
+{
+  "index_patterns": ["logs-payments-lab"],
+  "priority": 501,
+  "data_stream": {},
+  "template": {
+    "settings": {"index.lifecycle.name": "payments-lab-retention", "number_of_replicas": 0},
+    "mappings": {
+      "dynamic_templates": [{"strings": {"match_mapping_type": "string", "mapping": {"type": "keyword", "ignore_above": 512}}}],
+      "properties": {
+        "@timestamp": {"type": "date"},
+        "message": {"type": "match_only_text"},
+        "job_id": {"type": "long"},
+        "status_code": {"type": "integer"},
+        "duration_ms": {"type": "long"}
+      }
+    }
+  }
+}

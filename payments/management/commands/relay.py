@@ -3,6 +3,7 @@ import logging
 import signal
 import time
 from datetime import timedelta
+from functools import partial
 from uuid import uuid4
 
 import sentry_sdk
@@ -14,11 +15,16 @@ from django.db import close_old_connections, transaction
 from django.utils import timezone
 from kombu.serialization import dumps
 
+from infrastructure.observability import log_event
 from infrastructure.rabbit import rabbit_client
 from payments.models import Job, TopUpStep
 from payments.tasks import consume
 
 log = logging.getLogger("payments.relay")
+
+
+class PublishFailed(Exception):
+    pass
 
 
 def _task_message(job_id):
@@ -38,9 +44,9 @@ def _task_message(job_id):
 
 async def _publish_job(*, job_id, job_kind, queue_name, **operation):
     attributes = {"job_id": job_id, "job_kind": job_kind, "queue": queue_name, **operation}
+    message = _task_message(job_id)
+    queue = consume.app.amqp.queues[queue_name]
     try:
-        message = _task_message(job_id)
-        queue = consume.app.amqp.queues[queue_name]
         connection = await rabbit_client.connect()
         async with asyncio.timeout(5):
             await connection.ready()
@@ -51,12 +57,10 @@ async def _publish_job(*, job_id, job_kind, queue_name, **operation):
                 if not isinstance(confirmation, spec.Basic.Ack):
                     raise RuntimeError("RabbitMQ did not acknowledge the outbox message")
     except Exception as error:
-        log.warning("Could not publish outbox job %s to %s", job_id, queue_name, extra={
-            **attributes, "event": "outbox_publish_failed", "error_type": type(error).__name__,
-        })
-        raise
-    log.info("RabbitMQ confirmed outbox job %s on %s", job_id, queue_name,
-             extra={**attributes, "event": "outbox_publish_confirmed"})
+        log_event(log, logging.WARNING, "outbox_publish_failed", "Outbox publication will be retried",
+                  error_type=type(error).__name__, **attributes)
+        raise PublishFailed from error
+    log_event(log, logging.INFO, "outbox_publish_confirmed", "RabbitMQ confirmed outbox publication", **attributes)
 
 
 @transaction.atomic
@@ -68,6 +72,8 @@ def publish_one(publish):
     if job is None:
         return False
     topup = job.topup
+    operation = ({"payment_id": str(job.payment_id)} if job.topup_id is None
+                 else {"topup_id": str(job.topup_id)})
     fault_stage = topup is not None and topup.broker_fault == job.kind
     if fault_stage and not topup.steps.filter(kind=TopUpStep.Kind.BROKER_WAIT).exists():
         stage = "отправка в PSP" if job.kind == "submit" else "сверка с PSP"
@@ -77,10 +83,11 @@ def publish_one(publish):
         )
         job.publish_after = now + timedelta(seconds=6)
         job.save(update_fields=["publish_after"])
+        transaction.on_commit(partial(log_event, log, logging.WARNING, "topup_broker_retry_scheduled",
+                                      "Simulated RabbitMQ failure delayed top-up", job_id=job.pk,
+                                      job_kind=job.kind, delay_seconds=6, **operation))
         return True
 
-    operation = ({"payment_id": str(job.payment_id)} if job.topup_id is None
-                 else {"topup_id": str(job.topup_id)})
     publish(job_id=job.pk, job_kind=job.kind, **operation,
             queue_name="audit" if job.kind == "audit" else "payments")
     if fault_stage and not topup.steps.filter(kind=TopUpStep.Kind.BROKER_RETRY).exists():
@@ -88,6 +95,8 @@ def publish_one(publish):
             kind=TopUpStep.Kind.BROKER_RETRY,
             reason="RabbitMQ подтвердил публикацию задания",
         )
+        transaction.on_commit(partial(log_event, log, logging.INFO, "topup_broker_retry_confirmed",
+                                      "Top-up publication resumed", job_id=job.pk, job_kind=job.kind, **operation))
     job.publish_after = timezone.now() + timedelta(seconds=20)
     job.save(update_fields=["publish_after"])
     return True
@@ -103,6 +112,7 @@ class Command(BaseCommand):
             pass
 
     async def _run(self):
+        log_event(log, logging.INFO, "relay_started", "Outbox relay started")
         loop = asyncio.get_running_loop()
         loop.add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
         publish = async_to_sync(_publish_job)
@@ -114,9 +124,13 @@ class Command(BaseCommand):
                     await close_connections()
                     if not await publish_next(publish):
                         await asyncio.sleep(0.4)
-                except Exception:
-                    log.exception("Ошибка публикации outbox")
+                except PublishFailed:
+                    await asyncio.sleep(2)
+                except Exception as error:
+                    log_event(log, logging.ERROR, "relay_iteration_failed", "Outbox relay iteration failed", exc_info=True)
+                    sentry_sdk.capture_exception(error)
                     await asyncio.sleep(2)
         finally:
             loop.remove_signal_handler(signal.SIGTERM)
             await rabbit_client.close()
+            log_event(log, logging.INFO, "relay_stopped", "Outbox relay stopped")

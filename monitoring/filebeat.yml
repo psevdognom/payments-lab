@@ -1,0 +1,24 @@
+filebeat.autodiscover:
+  providers:
+    - type: docker
+      labels.dedot: true
+      templates:
+        - condition.and:
+            - equals:
+                # Compose also sets project.config_files and project.working_dir.
+                container.labels.com.docker.compose.project.value: "${PAYMENTS_COMPOSE_PROJECT}"
+            - equals:
+                container.labels.payments-lab.log-source: "true"
+          config:
+            - type: filestream
+              id: payments-${data.container.id}
+              close.on_state_change.removed: false
+              parsers:
+                - container:
+                    format: docker
+                    stream: stdout
+              paths:
+                - /var/lib/docker/containers/${data.container.id}/*-json.log*
+
+output.logstash:
+  hosts: ["logstash:5044"]
