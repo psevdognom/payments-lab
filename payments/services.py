@@ -27,11 +27,15 @@ class Conflict(Exception):
 def _validate_transition(payment, state):
     if state in ALLOWED_TRANSITIONS.get(payment.state, ()):
         return
+    reason = ("Противоречащий финальный статус" if payment.state in FINAL
+              else f"Недопустимый переход платежа из {payment.state} в {state}")
     log.error("invalid_payment_transition payment=%s generation=%s from_state=%s to_state=%s",
-              payment.pk, payment.generation, payment.state, state)
-    if payment.state in FINAL:
-        raise Conflict("Противоречащий финальный статус")
-    raise Conflict(f"Недопустимый переход платежа из {payment.state} в {state}")
+              payment.pk, payment.generation, payment.state, state, extra={
+                  "event": "invalid_payment_transition", "payment_id": str(payment.pk),
+                  "generation": payment.generation, "from_state": str(payment.state), "to_state": str(state),
+                  "reason": reason,
+              })
+    raise Conflict(reason)
 
 
 def record(payment, state, reason):
@@ -40,7 +44,10 @@ def record(payment, state, reason):
     payment.save()
     entry = Entry.objects.create(payment=payment, state=state, reason=reason)
     Job.objects.create(payment=payment, kind="audit", entry=entry)
-    log.info("payment=%s generation=%s state=%s reason=%s", payment.pk, payment.generation, state, reason)
+    log.info("payment=%s generation=%s state=%s reason=%s", payment.pk, payment.generation, state, reason, extra={
+        "event": "payment_transition", "payment_id": str(payment.pk), "generation": payment.generation,
+        "state": str(state), "reason": reason,
+    })
 
 
 def schedule(payment, kind, delay=0):

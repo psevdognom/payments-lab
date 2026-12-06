@@ -4,8 +4,9 @@ import json
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from threading import Barrier
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -118,6 +119,9 @@ class APIContracts(PaymentFixtures):
         self.assertEqual(len(logs.records), 1)
         self.assertIn(f"payment={payment.pk} generation={generation} from_state=declined to_state=succeeded",
                       logs.output[0])
+        self.assertEqual(logs.records[0].event, "invalid_payment_transition")
+        self.assertEqual(logs.records[0].payment_id, str(payment.pk))
+        self.assertEqual(logs.records[0].generation, generation)
         self.assertFalse(Receipt.objects.filter(pk=event).exists())
         payment.refresh_from_db()
         self.assertEqual((payment.state, payment.generation), (State.DECLINED, generation))
@@ -136,19 +140,26 @@ class DurableFlow(PaymentFixtures):
 
     def test_lost_broker_publish(self):
         self.order()
-        with patch("payments.tasks.consume.apply_async", side_effect=OSError), self.assertRaises(OSError):
-            publish_one()
+        with self.assertRaises(OSError):
+            publish_one(Mock(side_effect=OSError))
         self.assertEqual(Job.objects.filter(done=False, publish_after__lte=timezone.now()).count(), 2)
 
     def test_lost_consumer_after_publish(self):
         self.order()
-        with patch("payments.tasks.consume.apply_async") as send:
-            self.assertTrue(publish_one())
-            job_id = send.call_args.kwargs["args"][0]
-            Job.objects.filter(pk=job_id).update(publish_after=timezone.now())
-            while publish_one():
-                pass
-            self.assertEqual(sum(call.kwargs["args"] == [job_id] for call in send.call_args_list), 2)
+        publish = Mock()
+        before = timezone.now()
+        self.assertTrue(publish_one(publish))
+        job_id = publish.call_args.kwargs["job_id"]
+        job = Job.objects.get(pk=job_id)
+        self.assertGreaterEqual(job.publish_after, before + timedelta(seconds=20))
+        self.assertLessEqual(job.publish_after, timezone.now() + timedelta(seconds=20))
+        self.assertFalse(job.done)
+
+        Job.objects.filter(pk=job_id).update(publish_after=timezone.now())
+        while publish_one(publish):
+            pass
+        self.assertEqual(sum(call.kwargs["job_id"] == job_id for call in publish.call_args_list), 2)
+        self.assertEqual({call.kwargs["queue_name"] for call in publish.call_args_list}, {"payments", "audit"})
 
     def test_crashed_worker_and_late_response(self):
         payment = self.order()

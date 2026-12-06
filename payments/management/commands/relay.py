@@ -1,26 +1,74 @@
+import asyncio
 import logging
+import signal
 import time
 from datetime import timedelta
+from uuid import uuid4
 
+import sentry_sdk
+from aio_pika import DeliveryMode, Message
+from aiormq import spec
+from asgiref.sync import async_to_sync, sync_to_async
 from django.core.management.base import BaseCommand
 from django.db import close_old_connections, transaction
 from django.utils import timezone
+from kombu.serialization import dumps
 
+from infrastructure.rabbit import rabbit_client
 from payments.models import Job
 from payments.tasks import consume
 
 log = logging.getLogger("payments.relay")
 
 
+def _task_message(job_id):
+    app = consume.app
+    task = app.amqp.create_task_message(str(uuid4()), consume.name, args=[job_id],
+                                        ignore_result=consume.ignore_result)
+    content_type, encoding, body = dumps(task.body, serializer=app.conf.task_serializer)
+    headers = task.headers
+    if sentry_sdk.get_client().is_active():
+        trace_headers = dict(sentry_sdk.get_isolation_scope().iter_trace_propagation_headers())
+        trace_headers["sentry-task-enqueued-time"] = time.time()
+        headers = {**headers, **trace_headers, "headers": trace_headers}
+    return Message(body.encode(encoding) if isinstance(body, str) else body,
+                   content_type=content_type, content_encoding=encoding, headers=headers,
+                   delivery_mode=DeliveryMode.PERSISTENT, **task.properties)
+
+
+async def _publish_job(*, job_id, payment_id, job_kind, queue_name):
+    attributes = {"job_id": job_id, "payment_id": payment_id, "job_kind": job_kind, "queue": queue_name}
+    try:
+        message = _task_message(job_id)
+        queue = consume.app.amqp.queues[queue_name]
+        connection = await rabbit_client.connect()
+        async with asyncio.timeout(5):
+            await connection.ready()
+            async with connection.channel(publisher_confirms=True, on_return_raises=True) as channel:
+                await channel.declare_queue(queue_name, durable=queue.durable, auto_delete=queue.auto_delete,
+                                            exclusive=queue.exclusive, arguments=queue.queue_arguments)
+                confirmation = await channel.default_exchange.publish(message, routing_key=queue_name, mandatory=True)
+                if not isinstance(confirmation, spec.Basic.Ack):
+                    raise RuntimeError("RabbitMQ did not acknowledge the outbox message")
+    except Exception as error:
+        log.warning("Could not publish outbox job %s to %s", job_id, queue_name, extra={
+            **attributes, "event": "outbox_publish_failed", "error_type": type(error).__name__,
+        })
+        raise
+    log.info("RabbitMQ confirmed outbox job %s on %s", job_id, queue_name,
+             extra={**attributes, "event": "outbox_publish_confirmed"})
+
+
 @transaction.atomic
-def publish_one():
+def publish_one(publish):
     now = timezone.now()
     job = (Job.objects.select_for_update(skip_locked=True)
            .filter(done=False, due__lte=now, publish_after__lte=now)
            .order_by("publish_after", "pk").first())
     if job is None:
         return False
-    consume.apply_async(args=[job.pk], queue="audit" if job.kind == "audit" else "payments", retry=False)
+    publish(job_id=job.pk, payment_id=str(job.payment_id), job_kind=job.kind,
+            queue_name="audit" if job.kind == "audit" else "payments")
     job.publish_after = timezone.now() + timedelta(seconds=20)
     job.save(update_fields=["publish_after"])
     return True
@@ -30,11 +78,26 @@ class Command(BaseCommand):
     help = "Доставляет готовые команды outbox в RabbitMQ"
 
     def handle(self, *args, **options):
-        while True:
-            try:
-                close_old_connections()
-                if not publish_one():
-                    time.sleep(0.4)
-            except Exception:
-                log.exception("Ошибка публикации outbox")
-                time.sleep(2)
+        try:
+            asyncio.run(self._run())
+        except (asyncio.CancelledError, KeyboardInterrupt):
+            pass
+
+    async def _run(self):
+        loop = asyncio.get_running_loop()
+        loop.add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
+        publish = async_to_sync(_publish_job)
+        publish_next = sync_to_async(publish_one)
+        close_connections = sync_to_async(close_old_connections)
+        try:
+            while True:
+                try:
+                    await close_connections()
+                    if not await publish_next(publish):
+                        await asyncio.sleep(0.4)
+                except Exception:
+                    log.exception("Ошибка публикации outbox")
+                    await asyncio.sleep(2)
+        finally:
+            loop.remove_signal_handler(signal.SIGTERM)
+            await rabbit_client.close()

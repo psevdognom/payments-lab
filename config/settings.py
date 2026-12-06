@@ -78,8 +78,23 @@ LOGGING = {
     "version": 1, "disable_existing_loggers": False,
     "formatters": {"event": {"format": "{asctime} {levelname} {name} {message}", "style": "{"}},
     "handlers": {"stdout": {"class": "logging.StreamHandler", "formatter": "event", "stream": "ext://sys.stdout"}},
-    "loggers": {"payments": {"handlers": ["stdout"], "level": "INFO", "propagate": False}},
+    "loggers": {
+        "payments": {"handlers": ["stdout"], "level": "INFO", "propagate": False},
+        "infrastructure.rabbit": {"handlers": ["stdout"], "level": "INFO", "propagate": False},
+    },
 }
+
+
+def _before_send_log(log, _hint):
+    attributes = log["attributes"]
+    if attributes.get("event") and attributes.get("logger.name") in {
+        "infrastructure.rabbit", "payments.relay", "payments.flow", "payments.panel",
+    }:
+        return log
+    return None
+
+
 if os.getenv("SENTRY_DSN"):
-    sentry_sdk.init(dsn=os.environ["SENTRY_DSN"], environment="payments-lab",
-                    traces_sample_rate=0.1, send_default_pii=False, include_local_variables=False)
+    sentry_sdk.init(dsn=os.environ["SENTRY_DSN"], environment="payments-lab", enable_logs=True,
+                    before_send_log=_before_send_log, traces_sample_rate=0.1,
+                    send_default_pii=False, include_local_variables=False)

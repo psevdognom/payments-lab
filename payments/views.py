@@ -255,7 +255,11 @@ class PSPWebhookAPIView(APIView):
         except Payment.DoesNotExist:
             return Response(status=404)
         except services.Conflict as error:
-            log.warning("webhook_conflict event=%s reason=%s", form.validated_data["event_id"], error)
+            log.warning("webhook_conflict event=%s reason=%s", form.validated_data["event_id"], error, extra={
+                "event": "webhook_conflict", "event_id": str(form.validated_data["event_id"]),
+                "payment_id": str(form.validated_data["payment_id"]), "state": str(form.validated_data["state"]),
+                "reason": str(error),
+            })
             return Response({"detail": str(error)}, status=409)
         return Response({"duplicate": not fresh})
 
