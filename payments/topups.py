@@ -4,7 +4,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from . import balances, gateway
-from .models import Job, TopUp, TopUpState
+from .models import Job, TopUp, TopUpState, TopUpStep
 from .services import Conflict
 
 SUBMIT = "submit"
@@ -20,6 +20,7 @@ def create_topup(key, amount, currency, scenario, *, buyer):
         raise Conflict("Этот ключ уже использован с другими параметрами")
     if created:
         Job.objects.create(topup=topup, kind=SUBMIT)
+        TopUpStep.objects.create(topup=topup, kind=TopUpStep.Kind.ACCEPTED, reason="Заявка поставлена в очередь")
     return topup, created
 
 
@@ -53,6 +54,10 @@ def finish(job_id, generation, result):
         topup.state = TopUpState.DECLINED
 
     topup.save(update_fields=["state", "reason"])
+    kind = TopUpStep.Kind.SUBMIT if job.kind == SUBMIT else TopUpStep.Kind.VERIFY
+    TopUpStep.objects.create(topup=topup, kind=kind, reason=topup.reason)
+    if topup.state == TopUpState.SUCCEEDED:
+        TopUpStep.objects.create(topup=topup, kind=TopUpStep.Kind.CREDIT, reason="Сумма зачислена на доступный баланс")
     job.done = topup.state in (TopUpState.SUCCEEDED, TopUpState.DECLINED)
     if not job.done:
         delay = 0 if job.kind == SUBMIT else RETRY_SECONDS

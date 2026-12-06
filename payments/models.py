@@ -103,6 +103,19 @@ class TopUp(models.Model):
         ]
 
 
+class TopUpStep(models.Model):
+    class Kind(models.TextChoices):
+        ACCEPTED = "accepted", "Заявка принята"
+        SUBMIT = "submit", "Запрос к Mock PSP"
+        VERIFY = "verify", "Сверка с Mock PSP"
+        CREDIT = "credit", "Зачисление"
+
+    topup = models.ForeignKey(TopUp, related_name="steps", on_delete=models.CASCADE)
+    kind = models.CharField(max_length=8, choices=Kind.choices)
+    reason = models.CharField(max_length=120)
+    created = models.DateTimeField(auto_now_add=True)
+
+
 class Entry(models.Model):
     payment = models.ForeignKey(Payment, related_name="entries", on_delete=models.CASCADE)
     state = models.CharField(max_length=16)

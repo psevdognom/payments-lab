@@ -60,30 +60,7 @@
             </table>
           </div>
           {% if account.role == 'buyer' %}
-            <h3>Пополнить баланс через Mock PSP</h3>
-            <form id="topup" data-url="{% url 'topups' %}">
-              <div class="pair">
-                <div><label for="topup-amount">Сумма в копейках / центах</label><input type="number" id="topup-amount" value="12500" min="1" max="1000000000000" required></div>
-                <div><label for="topup-currency">Валюта</label><select id="topup-currency">{% for currency in currencies %}<option>{{ currency }}</option>{% endfor %}</select></div>
-              </div>
-              <label for="topup-scenario">Сценарий PSP</label>
-              <select id="topup-scenario">{% for value, label in topup_scenarios %}<option value="{{ value }}">{{ label }}</option>{% endfor %}</select>
-              <label for="topup-key">Ключ идемпотентности</label>
-              <div class="key">
-                <input id="topup-key" value="{{ topup_key }}" required maxlength="96" pattern="[A-Za-z0-9_.:\-]{1,96}">
-                <button type="button" id="new-topup-key">Сменить</button>
-              </div>
-              <button class="primary" id="send-topup">Создать пополнение</button>
-              <p role="status" id="topup-result" class="form-help"></p>
-            </form>
-            <h3 id="topups-title">Пополнения</h3>
-            <p class="muted form-help" id="topups-status" role="status">Загрузка пополнений…</p>
-            <div class="scroll">
-              <table aria-labelledby="topups-title" id="topups-table" hidden>
-                <thead><tr><th scope="col">ID</th><th scope="col">Сумма</th><th scope="col">Статус</th></tr></thead>
-                <tbody id="topup-rows"></tbody>
-              </table>
-            </div>
+            <p><a href="{% url 'topup_page' %}">Пополнить</a></p>
           {% endif %}
         </section>
       {% endif %}
@@ -136,7 +113,6 @@
 {% block scripts %}
 {{ scenarios|json_script:"scenario-labels" }}
 {{ states|json_script:"state-labels" }}
-{% if account.role == 'buyer' %}{{ topup_states|json_script:"topup-state-labels" }}{% endif %}
 <script>
 const byId = id => document.getElementById(id);
 const endpoint = '/api/payments/';
@@ -148,8 +124,6 @@ const administrator = {% if administrator %}true{% else %}false{% endif %};
 const check = byId('check');
 const diagnostics = byId('diagnostics');
 const order = byId('order');
-const topupForm = byId('topup');
-const topupStates = topupForm ? Object.fromEntries(JSON.parse(byId('topup-state-labels').textContent)) : {};
 const buyer = byId('buyer');
 const balanceSection = document.querySelector('.balances');
 const scenarioHelp = {
@@ -163,7 +137,6 @@ const scenarioHelp = {
 let selected = null;
 let refreshing = false;
 let previousItems;
-let previousTopUps;
 let balanceRequest = 0;
 async function api(url, options) {
   const response = await fetch(url, options);
@@ -193,37 +166,6 @@ async function loadBalances() {
     if (request === balanceRequest && status.textContent !== 'Не удалось обновить баланс.') {
       status.textContent = 'Не удалось обновить баланс.';
     }
-  }
-}
-async function loadTopUps() {
-  if (!topupForm) return;
-  const status = byId('topups-status');
-  try {
-    const items = await api(topupForm.dataset.url);
-    status.textContent = items.length ? '' : 'Пополнений пока нет.';
-    const snapshot = JSON.stringify(items);
-    if (snapshot === previousTopUps) return;
-    previousTopUps = snapshot;
-    byId('topups-table').hidden = !items.length;
-    const rows = items.map(item => {
-      const row = document.createElement('tr');
-      const id = row.insertCell();
-      id.textContent = item.id.slice(0, 8);
-      id.title = item.id;
-      row.insertCell().textContent = new Intl.NumberFormat('ru', {
-        style: 'currency', currency: item.currency,
-      }).format(item.amount / 100);
-      const state = row.insertCell();
-      state.textContent = topupStates[item.state];
-      const reason = document.createElement('p');
-      reason.className = 'muted form-help';
-      reason.textContent = item.reason;
-      state.append(reason);
-      return row;
-    });
-    byId('topup-rows').replaceChildren(...rows);
-  } catch (error) {
-    status.textContent = 'Не удалось обновить пополнения.';
   }
 }
 function counterparty(item) {
@@ -281,7 +223,7 @@ async function refresh() {
     if (administrator) {
       await Promise.all([loadBalances(), loadDetail()]);
     } else {
-      const [items] = await Promise.all([api(endpoint), loadBalances(), loadTopUps()]);
+      const [items] = await Promise.all([api(endpoint), loadBalances()]);
       updateRows(items);
       await loadDetail();
     }
@@ -347,51 +289,11 @@ if (order) {
     }
   };
 }
-if (topupForm) {
-  const key = byId('topup-key');
-  const newKey = byId('new-topup-key');
-  const submit = byId('send-topup');
-  const result = byId('topup-result');
-  newKey.onclick = () => {
-    key.value = crypto.randomUUID();
-    result.textContent = '';
-  };
-  topupForm.onsubmit = async event => {
-    event.preventDefault();
-    if (submit.disabled) return;
-    submit.disabled = newKey.disabled = true;
-    result.textContent = 'Отправка…';
-    try {
-      const response = await fetch(topupForm.dataset.url, {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json', 'X-CSRFToken': csrf, 'Idempotency-Key': key.value},
-        body: JSON.stringify({
-          amount: Number(byId('topup-amount').value),
-          currency: byId('topup-currency').value,
-          scenario: byId('topup-scenario').value,
-        }),
-      });
-      const item = await response.json();
-      if (!response.ok) {
-        result.textContent = item.detail || JSON.stringify(item);
-        return;
-      }
-      const action = response.status === 201 ? 'Заявка создана' : 'Повтор запроса';
-      result.textContent = action + ' · ' + item.id.slice(0, 8);
-      refresh().catch(showError);
-    } catch (error) {
-      result.textContent = 'Не удалось получить ответ. Повторите запрос с тем же ключом.';
-    } finally {
-      submit.disabled = newKey.disabled = false;
-    }
-  };
-}
 if (check) check.onclick = async () => {
   try { await api(endpoint+selected+'/reconcile/',{method:'POST',headers:{'X-CSRFToken':csrf}}); await loadDetail(); }
   catch(error) { showError(error); }
 };
 if (!administrator || buyer) setInterval(() => refresh().catch(showError),2000);
-if (topupForm) refresh().catch(showError);
-else loadBalances();
+loadBalances();
 </script>
 {% endblock %}

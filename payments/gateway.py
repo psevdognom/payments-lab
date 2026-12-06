@@ -77,4 +77,5 @@ def verify_topup(topup):
         or data.get("state") not in ("succeeded", "declined")
     ):
         return Result("unknown", "Расхождение реквизитов или статуса PSP")
-    return Result(data["state"], "Результат подтверждён сверкой PSP")
+    reason = "PSP подтвердил поступление" if data["state"] == "succeeded" else "PSP подтвердил отказ"
+    return Result(data["state"], reason)

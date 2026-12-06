@@ -31,6 +31,7 @@
     .filter{display:flex;align-items:end;gap:.75rem;flex-wrap:wrap;margin-bottom:1rem}
     @media(max-width:760px){.grid,.charts{grid-template-columns:1fr}main{margin:1.4rem auto}header span{font-size:.85rem}}
   </style>
+  {% block styles %}{% endblock %}
 </head>
 <body>
   <header>
@@ -38,6 +39,9 @@
     {% if account or administrator %}
       <nav aria-label="Основная навигация">
         <a href="{% url 'panel' %}"{% if request.resolver_match.url_name == 'panel' %} aria-current="page"{% endif %}>Платежи</a>
+        {% if account.role == 'buyer' %}
+          <a href="{% url 'topup_page' %}"{% if request.resolver_match.url_name == 'topup_page' %} aria-current="page"{% endif %}>Пополнения</a>
+        {% endif %}
         <a href="{% url 'statistics' %}"{% if request.resolver_match.url_name == 'statistics' %} aria-current="page"{% endif %}>Статистика</a>
         {% if administrator %}
           <a href="{% url 'admin:index' %}">Админка Django</a>

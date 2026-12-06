@@ -7,11 +7,13 @@ import uuid
 from decimal import Decimal
 
 from django.conf import settings
+from django.contrib.postgres.expressions import ArraySubquery
 from django.contrib.auth.decorators import login_required
 from django.core.cache import cache
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import InvalidPage, Paginator
-from django.db.models import Count, Sum
+from django.db.models import Count, OuterRef, Sum
+from django.db.models.functions import JSONObject
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -26,9 +28,9 @@ from rest_framework.views import APIView
 from . import balances, diagnostics, services, topups
 from .forms import ProfileForm, StatisticsFilter
 from .models import (
-    AccountBalance, CURRENCIES, TOPUP_SCENARIOS, Payment, Profile, Role, Scenario, State, TopUp, TopUpState,
+    AccountBalance, CURRENCIES, Payment, Profile, Role, Scenario, State, TopUp, TopUpState, TopUpStep,
 )
-from .permissions import is_lab_admin
+from .permissions import is_buyer, is_lab_admin
 from .serializers import AdminOrder, BuyerSelection, Callback, Order, PaymentView, TopUpOrder, TopUpView
 from .throttles import MerchantThrottle
 
@@ -36,6 +38,11 @@ log = logging.getLogger("payments.panel")
 PAYMENTS_PAGE_SIZE = 100
 IDEMPOTENCY_KEY = re.compile(r"[A-Za-z0-9_.:-]{1,96}")
 INVALID_KEY = "Нужен Idempotency-Key из 1–96 символов A–Z, a–z, 0–9, _, ., :, -"
+TOPUP_CASES = (
+    (Scenario.SUCCESS.value, "Успех", "Mock PSP подтверждает оплату. После сверки сумма поступает на баланс."),
+    (Scenario.DECLINE.value, "Отказ", "Mock PSP отклоняет оплату. Баланс остаётся прежним."),
+    (Scenario.TIMEOUT.value, "Таймаут после оплаты", "Ответ на POST теряется. Воркер проверяет поступление отдельным GET."),
+)
 
 
 class HasPaymentAccess(BasePermission):
@@ -48,9 +55,7 @@ class IsBuyer(BasePermission):
     message = "Пополнение доступно покупателю"
 
     def has_permission(self, request, view):
-        user = request.user
-        profile = getattr(user, "profile", None)
-        return bool(profile and profile.role == Role.BUYER and not is_lab_admin(user))
+        return is_buyer(request.user)
 
 
 def payments_for_profile(account):
@@ -112,11 +117,25 @@ def panel(request):
         "total": page.paginator.count if administrator else recent_count(account, rows),
         "scenarios": Scenario.choices, "states": State.choices,
         "currencies": CURRENCIES, "key": uuid.uuid4(),
-        "topup_key": uuid.uuid4(),
-        "topup_scenarios": [(item.value, item.label) for item in TOPUP_SCENARIOS],
-        "topup_states": TopUpState.choices,
         "can_create": can_create, "buyers": buyers, "merchants": merchants,
         "has_order_options": bool(merchants) and (not administrator or bool(buyers)),
+    })
+
+
+@never_cache
+@login_required
+@require_GET
+def topup_page(request):
+    if not is_buyer(request.user):
+        raise PermissionDenied
+    return render(request, "payments/topups.html", {
+        "account": request.user.profile,
+        "currencies": CURRENCIES,
+        "topup_key": uuid.uuid4(),
+        "topup_cases": TOPUP_CASES,
+        "topup_scenarios": [(value, label) for value, label, _ in TOPUP_CASES],
+        "topup_states": TopUpState.choices,
+        "topup_step_kinds": TopUpStep.Kind.choices,
     })
 
 
@@ -268,6 +287,21 @@ class TopUpsAPIView(APIView):
         except services.Conflict as error:
             return Response({"code": "idempotency_conflict", "detail": str(error)}, status=409)
         return Response(TopUpView(topup).data, status=201 if created else 200)
+
+
+@method_decorator(never_cache, name="dispatch")
+class TopUpDetailAPIView(APIView):
+    http_method_names = ["get", "options"]
+    permission_classes = [IsBuyer]
+
+    def get(self, request, topup_id):
+        steps = TopUpStep.objects.filter(topup_id=OuterRef("pk")).order_by("pk")
+        history = ArraySubquery(steps.values(step=JSONObject(kind="kind", reason="reason", created="created")))
+        topup = get_object_or_404(TopUp.objects.annotate(history=history), buyer=request.user.profile, pk=topup_id)
+        data = TopUpView(topup).data
+        data["key"] = topup.key
+        data["history"] = topup.history
+        return Response(data)
 
 
 @method_decorator(never_cache, name="dispatch")
