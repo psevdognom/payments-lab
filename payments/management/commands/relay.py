@@ -15,7 +15,7 @@ from django.utils import timezone
 from kombu.serialization import dumps
 
 from infrastructure.rabbit import rabbit_client
-from payments.models import Job
+from payments.models import Job, TopUpStep
 from payments.tasks import consume
 
 log = logging.getLogger("payments.relay")
@@ -67,10 +67,27 @@ def publish_one(publish):
            .order_by("publish_after", "pk").first())
     if job is None:
         return False
+    topup = job.topup
+    fault_stage = topup is not None and topup.broker_fault == job.kind
+    if fault_stage and not topup.steps.filter(kind=TopUpStep.Kind.BROKER_WAIT).exists():
+        stage = "отправка в PSP" if job.kind == "submit" else "сверка с PSP"
+        topup.steps.create(
+            kind=TopUpStep.Kind.BROKER_WAIT,
+            reason=f"Имитация недоступности брокера · {stage} · повтор через 6 секунд",
+        )
+        job.publish_after = now + timedelta(seconds=6)
+        job.save(update_fields=["publish_after"])
+        return True
+
     operation = ({"payment_id": str(job.payment_id)} if job.topup_id is None
                  else {"topup_id": str(job.topup_id)})
     publish(job_id=job.pk, job_kind=job.kind, **operation,
             queue_name="audit" if job.kind == "audit" else "payments")
+    if fault_stage and not topup.steps.filter(kind=TopUpStep.Kind.BROKER_RETRY).exists():
+        topup.steps.create(
+            kind=TopUpStep.Kind.BROKER_RETRY,
+            reason="RabbitMQ подтвердил публикацию задания",
+        )
     job.publish_after = timezone.now() + timedelta(seconds=20)
     job.save(update_fields=["publish_after"])
     return True

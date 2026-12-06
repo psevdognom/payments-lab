@@ -30,6 +30,12 @@ class TopUpState(models.TextChoices):
     DECLINED = "declined", "Отклонено"
 
 
+class BrokerFault(models.TextChoices):
+    NONE = "none", "Без сбоя RabbitMQ"
+    SUBMIT = "submit", "RabbitMQ недоступен при отправке"
+    VERIFY = "verify", "RabbitMQ недоступен при сверке"
+
+
 class Role(models.TextChoices):
     BUYER = "buyer", "Покупатель"
     MERCHANT = "merchant", "Мерчант"
@@ -92,6 +98,7 @@ class TopUp(models.Model):
     amount = models.PositiveBigIntegerField()
     currency = models.CharField(max_length=3, choices=[(code, code) for code in CURRENCIES])
     scenario = models.CharField(max_length=16, choices=[(item.value, item.label) for item in TOPUP_SCENARIOS])
+    broker_fault = models.CharField(max_length=8, choices=BrokerFault.choices, default=BrokerFault.NONE)
     state = models.CharField(max_length=16, choices=TopUpState.choices, default=TopUpState.PENDING)
     reason = models.CharField(max_length=120, default="Заявка принята")
     created = models.DateTimeField(auto_now_add=True)
@@ -109,9 +116,11 @@ class TopUpStep(models.Model):
         SUBMIT = "submit", "Запрос к Mock PSP"
         VERIFY = "verify", "Сверка с Mock PSP"
         CREDIT = "credit", "Зачисление"
+        BROKER_WAIT = "broker_wait", "Имитация сбоя RabbitMQ"
+        BROKER_RETRY = "broker_retry", "Публикация возобновлена"
 
     topup = models.ForeignKey(TopUp, related_name="steps", on_delete=models.CASCADE)
-    kind = models.CharField(max_length=8, choices=Kind.choices)
+    kind = models.CharField(max_length=16, choices=Kind.choices)
     reason = models.CharField(max_length=120)
     created = models.DateTimeField(auto_now_add=True)
 

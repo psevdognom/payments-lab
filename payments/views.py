@@ -28,7 +28,7 @@ from rest_framework.views import APIView
 from . import balances, diagnostics, services, topups
 from .forms import ProfileForm, StatisticsFilter
 from .models import (
-    AccountBalance, CURRENCIES, Payment, Profile, Role, Scenario, State, TopUp, TopUpState, TopUpStep,
+    AccountBalance, BrokerFault, CURRENCIES, Payment, Profile, Role, Scenario, State, TopUp, TopUpState, TopUpStep,
 )
 from .permissions import is_buyer, is_lab_admin
 from .serializers import AdminOrder, BuyerSelection, Callback, Order, PaymentView, TopUpOrder, TopUpView
@@ -39,9 +39,15 @@ PAYMENTS_PAGE_SIZE = 100
 IDEMPOTENCY_KEY = re.compile(r"[A-Za-z0-9_.:-]{1,96}")
 INVALID_KEY = "Нужен Idempotency-Key из 1–96 символов A–Z, a–z, 0–9, _, ., :, -"
 TOPUP_CASES = (
-    (Scenario.SUCCESS.value, "Успех", "Mock PSP подтверждает оплату. После сверки сумма поступает на баланс."),
-    (Scenario.DECLINE.value, "Отказ", "Mock PSP отклоняет оплату. Баланс остаётся прежним."),
-    (Scenario.TIMEOUT.value, "Таймаут после оплаты", "Ответ на POST теряется. Воркер проверяет поступление отдельным GET."),
+    (Scenario.SUCCESS, BrokerFault.NONE, "Успех", "Mock PSP подтверждает оплату. После сверки сумма поступает на баланс."),
+    (Scenario.DECLINE, BrokerFault.NONE, "Отказ", "Mock PSP отклоняет оплату. Баланс остаётся прежним."),
+    (Scenario.TIMEOUT, BrokerFault.NONE, "Таймаут после оплаты", "Ответ на POST теряется. Воркер проверяет поступление отдельным GET."),
+)
+TOPUP_BROKER_CASES = (
+    (Scenario.SUCCESS, BrokerFault.SUBMIT, BrokerFault.SUBMIT.label,
+     "Заявка остаётся в очереди. Через шесть секунд relay сможет отправить задание на оплату."),
+    (Scenario.SUCCESS, BrokerFault.VERIFY, BrokerFault.VERIFY.label,
+     "PSP принимает оплату. Через шесть секунд relay сможет отправить задание на сверку и зачисление."),
 )
 
 
@@ -125,15 +131,17 @@ def panel(request):
 @never_cache
 @login_required
 @require_GET
-def topup_page(request):
+def topup_page(request, lab=False):
     if not is_buyer(request.user):
         raise PermissionDenied
     return render(request, "payments/topups.html", {
         "account": request.user.profile,
         "currencies": CURRENCIES,
+        "lab": lab,
         "topup_key": uuid.uuid4(),
-        "topup_cases": TOPUP_CASES,
-        "topup_scenarios": [(value, label) for value, label, _ in TOPUP_CASES],
+        "topup_cases": TOPUP_CASES + TOPUP_BROKER_CASES if lab else TOPUP_CASES,
+        "topup_scenarios": [(value, label) for value, _, label, _ in TOPUP_CASES],
+        "topup_broker_faults": BrokerFault.choices,
         "topup_states": TopUpState.choices,
         "topup_step_kinds": TopUpStep.Kind.choices,
     })

@@ -1,0 +1,115 @@
+{% extends "payments/base.html" %}
+{% load static %}
+{% block title %}{% if lab %}Тестирование пополнений{% else %}Пополнения{% endif %} · Payments Lab{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{% static 'payments/topups.css' %}?v=2">{% endblock %}
+{% block content %}
+  <div id="topups-page" data-api="{% url 'topups' %}" data-balances="{% url 'balances' %}">
+    <h1>{% if lab %}Тестирование пополнений{% else %}Пополнения{% endif %}</h1>
+    <div class="topup-intro">
+      <p class="muted">Тестовые операции через Mock PSP для {{ account.display_name }}</p>
+      {% if lab %}<a href="{% url 'topup_page' %}">Все пополнения</a>
+      {% else %}<a href="{% url 'topup_lab' %}">Тестирование пополнений</a>{% endif %}
+    </div>
+
+    <section aria-labelledby="topup-balance-title" class="topup-balances">
+      <h2 id="topup-balance-title">Доступный баланс</h2>
+      <div class="topup-balances-grid">
+        {% for currency in currencies %}
+          <div>
+            <span class="muted">{{ currency }}</span>
+            <strong id="balance-{{ currency }}">—</strong>
+          </div>
+        {% endfor %}
+      </div>
+      <p id="topup-balance-status" class="muted form-help" role="status">Загрузка баланса…</p>
+    </section>
+
+    <div class="topup-workspace">
+      <section aria-labelledby="new-topup-title">
+        <h2 id="new-topup-title">{% if lab %}Запустить кейс{% else %}Новое пополнение{% endif %}</h2>
+        <form id="topup" method="post">
+          {% csrf_token %}
+          <fieldset id="topup-inputs" class="topup-inputs">
+            <div class="pair">
+              <div>
+                <label for="topup-amount">Сумма</label>
+                <input id="topup-amount" name="amount" type="number" value="12500" min="1" max="1000000000000" required aria-describedby="amount-unit">
+              </div>
+              <div>
+                <label for="topup-currency">Валюта</label>
+                <select id="topup-currency" name="currency">
+                  {% for currency in currencies %}<option>{{ currency }}</option>{% endfor %}
+                </select>
+              </div>
+            </div>
+            <p class="muted form-help" id="amount-unit">В копейках или центах</p>
+
+            <fieldset class="topup-cases">
+              <legend>{% if lab %}Вариант проверки{% else %}Сценарий Mock PSP{% endif %}</legend>
+              {% for value, fault, label, help in topup_cases %}
+                <label class="topup-case">
+                  <input type="radio" name="scenario" value="{{ value }}" data-broker-fault="{{ fault }}"{% if forloop.first %} checked{% endif %}>
+                  <span><strong>{{ label }}</strong><small>{{ help }}</small></span>
+                </label>
+              {% endfor %}
+            </fieldset>
+            <details class="topup-next-key">
+              <summary>Ключ новой заявки</summary>
+              <label for="topup-key" class="visually-hidden">Idempotency-Key</label>
+              <input id="topup-key" class="code" type="text" value="{{ topup_key }}" readonly>
+            </details>
+            <button class="primary" type="submit" id="send-topup">{% if lab %}Запустить кейс{% else %}Создать пополнение{% endif %}</button>
+          </fieldset>
+          <p id="topup-result" class="form-help" role="status"></p>
+        </form>
+      </section>
+
+      <section aria-labelledby="topup-detail-title">
+        <h2 id="topup-detail-title">Ход пополнения</h2>
+        <p id="topup-detail-status" class="muted form-help" role="status">Создайте пополнение или выберите его в журнале.</p>
+        <div id="topup-detail" hidden>
+          <div class="topup-detail-heading">
+            <strong id="selected-amount"></strong>
+            <span id="selected-state" class="topup-state" role="status"></span>
+          </div>
+          <dl class="account topup-identifiers">
+            <dt>Сценарий</dt><dd id="selected-scenario"></dd>
+            <dt>UUID</dt><dd id="selected-id" class="code"></dd>
+            <dt>Ключ запроса</dt><dd id="selected-key" class="code"></dd>
+          </dl>
+          {% if lab %}<p id="topup-run-result" class="topup-run-result" role="status"></p>{% endif %}
+          <ol id="topup-timeline" class="topup-timeline" aria-label="Хронология пополнения"></ol>
+          <p id="topup-legacy-reason" class="muted form-help"></p>
+          <div class="topup-replay">
+            <h3>Проверка идемпотентности</h3>
+            <div class="topup-actions">
+              <button id="replay-topup" type="button">Повторить запрос</button>
+              <button id="conflict-topup" type="button">Проверить конфликт</button>
+            </div>
+            <p id="topup-replay-result" class="form-help" role="status"></p>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <section class="list" aria-labelledby="topup-journal-title">
+      <h2 id="topup-journal-title">Журнал пополнений</h2>
+      <p id="topup-journal-status" class="muted form-help" role="status">Загрузка журнала…</p>
+      <div class="scroll">
+        <table id="topup-journal" aria-labelledby="topup-journal-title" hidden>
+          <thead>
+            <tr><th scope="col">Заявка</th><th scope="col">Дата</th><th scope="col">Сумма</th><th scope="col">Сценарий</th><th scope="col">Статус</th></tr>
+          </thead>
+          <tbody id="topup-rows"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+{% endblock %}
+{% block scripts %}
+  {{ topup_scenarios|json_script:"topup-scenarios" }}
+  {{ topup_broker_faults|json_script:"topup-broker-faults" }}
+  {{ topup_states|json_script:"topup-states" }}
+  {{ topup_step_kinds|json_script:"topup-step-kinds" }}
+  <script src="{% static 'payments/topups.js' %}?v=2" defer></script>
+{% endblock %}

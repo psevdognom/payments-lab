@@ -15,6 +15,7 @@ urlpatterns = [
     path("admin/", admin.site.urls),
     path("", views.panel, name="panel"),
     path("topups/", views.topup_page, name="topup_page"),
+    path("topups/lab/", views.topup_page, {"lab": True}, name="topup_lab"),
     path("login/", LoginView.as_view(template_name="payments/login.html"), name="login"),
     path("logout/", LogoutView.as_view(), name="logout"),
     path("profile/", views.profile, name="profile"),

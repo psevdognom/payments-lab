@@ -4,7 +4,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from . import balances, gateway
-from .models import Job, TopUp, TopUpState, TopUpStep
+from .models import BrokerFault, Job, TopUp, TopUpState, TopUpStep
 from .services import Conflict
 
 SUBMIT = "submit"
@@ -13,8 +13,8 @@ RETRY_SECONDS = 5
 
 
 @transaction.atomic
-def create_topup(key, amount, currency, scenario, *, buyer):
-    details = dict(amount=amount, currency=currency, scenario=scenario)
+def create_topup(key, amount, currency, scenario, *, buyer, broker_fault=BrokerFault.NONE):
+    details = dict(amount=amount, currency=currency, scenario=scenario, broker_fault=broker_fault)
     topup, created = TopUp.objects.get_or_create(buyer=buyer, key=key, defaults=details)
     if any(getattr(topup, field) != value for field, value in details.items()):
         raise Conflict("Этот ключ уже использован с другими параметрами")
@@ -24,10 +24,20 @@ def create_topup(key, amount, currency, scenario, *, buyer):
     return topup, created
 
 
+@transaction.atomic
+def _broker_stage_ready(job, topup):
+    # A previous delivery can refer to the same outbox row after its stage has changed.
+    current = Job.objects.select_for_update().get(pk=job.pk)
+    return (not current.done and current.generation == job.generation
+            and topup.steps.filter(kind=TopUpStep.Kind.BROKER_RETRY).exists())
+
+
 def execute(job):
     if job.done or job.due > timezone.now():
         return
     topup = job.topup
+    if topup.broker_fault == job.kind and not _broker_stage_ready(job, topup):
+        return
     if job.kind == SUBMIT:
         result = gateway.Result("submitted", gateway.submit_topup(topup))
     else:
