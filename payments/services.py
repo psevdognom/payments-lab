@@ -4,7 +4,7 @@ from datetime import timedelta
 from django.db import transaction
 from django.utils import timezone
 
-from . import gateway
+from . import balances, gateway
 from .models import Entry, Job, Payment, Receipt, State
 
 log = logging.getLogger("payments.flow")
@@ -40,6 +40,8 @@ def _validate_transition(payment, state):
 
 def record(payment, state, reason):
     _validate_transition(payment, state)
+    if payment.tracks_balance and state in FINAL:
+        balances.settle(payment, state)
     payment.state = state
     payment.save()
     entry = Entry.objects.create(payment=payment, state=state, reason=reason)
@@ -58,10 +60,13 @@ def schedule(payment, kind, delay=0):
 @transaction.atomic
 def create_payment(key, amount, currency, scenario, *, buyer, merchant):
     values = dict(amount=amount, currency=currency, scenario=scenario)
-    payment, created = Payment.objects.get_or_create(buyer=buyer, merchant=merchant, key=key, defaults=values)
+    payment, created = Payment.objects.get_or_create(
+        buyer=buyer, merchant=merchant, key=key, defaults={**values, "tracks_balance": True},
+    )
     if any(getattr(payment, field) != value for field, value in values.items()):
         raise Conflict("Этот ключ уже использован с другими параметрами")
     if created:
+        balances.reserve(payment)
         record(payment, State.PENDING, "Платёж принят")
         schedule(payment, "charge")
     return payment, created

@@ -7,7 +7,7 @@
   <div{% if account.role == 'buyer' %} class="grid"{% endif %}>
     {% if account.role == 'buyer' %}
       <section>
-        <h2>Новый платёж</h2>
+        <h2>Новый тестовый платёж</h2>
         {% if merchants %}
           <form id="order">
             <label for="merchant">Мерчант</label>
@@ -19,30 +19,52 @@
               <div><label for="currency">Валюта</label><select id="currency">{% for currency in currencies %}<option>{{ currency }}</option>{% endfor %}</select></div>
             </div>
             <label for="scenario">Сценарий PSP</label>
-            <select id="scenario">
+            <select id="scenario" aria-describedby="scenario-help">
               {% for value, label in scenarios %}<option value="{{ value }}"{% if value == 'timeout' %} selected{% endif %}>{{ label }}</option>{% endfor %}
             </select>
+            <p class="muted form-help" id="scenario-help">PSP проведёт списание, а ответ придёт после таймаута. Сверка найдёт оплату.</p>
             <label for="key">Ключ идемпотентности</label>
-            <div class="key"><input id="key" value="{{ key }}" required maxlength="96"><button type="button" id="newkey">Сменить</button></div>
-            <button class="primary">Отправить платёж</button>
+            <div class="key"><input id="key" value="{{ key }}" required maxlength="96" pattern="[A-Za-z0-9_.:\-]{1,96}" aria-describedby="key-help"><button type="button" id="newkey">Сменить</button></div>
+            <p class="muted form-help" id="key-help">Отправьте те же параметры с тем же ключом, чтобы проверить повтор.</p>
+            <button class="primary" id="send-payment">Отправить платёж</button>
+            <p role="status" id="order-result" class="form-help"></p>
           </form>
         {% else %}
           <p>Мерчанты пока недоступны.</p>
         {% endif %}
       </section>
     {% endif %}
-    <section>
-      <h2>История платежа</h2>
-      <div class="code" id="identifier">Выберите платёж в журнале.</div>
-      <p id="summary"></p>
-      <ol id="history"></ol>
-      <div id="hooks" class="muted"></div>
-      {% if administrator %}
-        <a id="diagnostics" hidden>Открыть диагностику платежа</a>
-      {% elif account.role != 'buyer' %}
-        <button id="check" hidden>Запросить сверку</button>
+    <div>
+      {% if account.role == 'buyer' or account.role == 'merchant' %}
+        <section class="balances" aria-labelledby="balance-title" data-url="{% url 'balances' %}">
+          <h2 id="balance-title">Тестовый баланс</h2>
+          <p class="muted form-help">Суммы в копейках или центах</p>
+          <p class="muted" id="balance-status" role="status">Загрузка баланса…</p>
+          <div class="scroll">
+            <table aria-labelledby="balance-title">
+              <thead><tr><th scope="col">Валюта</th><th scope="col">Доступно</th>{% if account.role == 'buyer' %}<th scope="col">В резерве</th>{% endif %}</tr></thead>
+              <tbody>
+                {% for currency in currencies %}
+                  <tr><th scope="row">{{ currency }}</th><td id="available-{{ currency }}">—</td>{% if account.role == 'buyer' %}<td id="reserved-{{ currency }}">—</td>{% endif %}</tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </section>
       {% endif %}
-    </section>
+      <section>
+        <h2>История платежа</h2>
+        <div class="code" id="identifier">Выберите платёж в журнале.</div>
+        <p id="summary"></p>
+        <ol id="history"></ol>
+        <div id="hooks" class="muted"></div>
+        {% if administrator %}
+          <a id="diagnostics" hidden>Открыть диагностику платежа</a>
+        {% elif account.role != 'buyer' %}
+          <button id="check" hidden>Запросить сверку</button>
+        {% endif %}
+      </section>
+    </div>
   </div>
   <p role="status" id="message"></p>
   <section class="list">
@@ -90,9 +112,19 @@ const administrator = {% if administrator %}true{% else %}false{% endif %};
 const check = byId('check');
 const diagnostics = byId('diagnostics');
 const order = byId('order');
+const balanceSection = document.querySelector('.balances');
+const scenarioHelp = {
+  success: 'PSP сразу подтверждает оплату.',
+  decline: 'PSP отклоняет платёж. Резерв возвращается на доступный баланс.',
+  timeout: 'PSP проведёт списание, а ответ придёт после таймаута. Сверка найдёт оплату.',
+  '5xx': 'Первый запрос получит HTTP 503. Сверка проверит, было ли списание, перед повтором.',
+  rate_limit: 'Первый запрос получит HTTP 429. Повтор дождётся интервала, заданного PSP.',
+  duplicate: 'PSP дважды доставит одно событие. В истории останется одна квитанция с двумя доставками.',
+};
 let selected = null;
 let refreshing = false;
 let previousItems;
+let balanceRequest = 0;
 async function api(url, options) {
   const response = await fetch(url, options);
   const body = await response.json();
@@ -100,6 +132,25 @@ async function api(url, options) {
   return body;
 }
 function showError(error) { byId('message').textContent = error.message; }
+async function loadBalances() {
+  if (!balanceSection) return;
+  const request = ++balanceRequest;
+  const status = byId('balance-status');
+  try {
+    const rows = await api(balanceSection.dataset.url);
+    if (request !== balanceRequest) return;
+    const format = new Intl.NumberFormat('ru');
+    for (const item of rows) {
+      byId('available-' + item.currency).textContent = format.format(BigInt(item.available));
+      if (isBuyer) byId('reserved-' + item.currency).textContent = format.format(BigInt(item.reserved));
+    }
+    if (status.textContent) status.textContent = '';
+  } catch (error) {
+    if (request === balanceRequest && status.textContent !== 'Не удалось обновить баланс.') {
+      status.textContent = 'Не удалось обновить баланс.';
+    }
+  }
+}
 function counterparty(item) {
   if (administrator) return (item.buyer?.display_name || '—') + ' → ' + item.merchant.display_name;
   return (isBuyer ? item.merchant : item.buyer)?.display_name || '—';
@@ -152,7 +203,8 @@ async function refresh() {
   if (refreshing) return;
   refreshing = true;
   try {
-    updateRows(await api(endpoint));
+    const [items] = await Promise.all([api(endpoint), loadBalances()]);
+    updateRows(items);
     await loadDetail();
   } finally {
     refreshing = false;
@@ -166,17 +218,40 @@ byId('rows').onclick = event => {
   }
 };
 if (order) {
-  byId('newkey').onclick = () => { byId('key').value = crypto.randomUUID(); };
+  const key = byId('key');
+  const newKey = byId('newkey');
+  const scenario = byId('scenario');
+  const submit = byId('send-payment');
+  const result = byId('order-result');
+  scenario.onchange = () => { byId('scenario-help').textContent = scenarioHelp[scenario.value]; };
+  newKey.onclick = () => {
+    key.value = crypto.randomUUID();
+    result.textContent = '';
+  };
   order.onsubmit = async event => {
     event.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled = true;
+    newKey.disabled = true;
+    result.textContent = 'Отправка…';
     try {
-      const item = await api(endpoint,{method:'POST',headers:{'Content-Type':'application/json','X-CSRFToken':csrf,'Idempotency-Key':byId('key').value},
-        body:JSON.stringify({amount:Number(byId('amount').value),currency:byId('currency').value,scenario:byId('scenario').value,merchant_id:Number(byId('merchant').value)})});
+      const response = await fetch(endpoint, {method:'POST', headers:{'Content-Type':'application/json','X-CSRFToken':csrf,'Idempotency-Key':key.value},
+        body:JSON.stringify({amount:Number(byId('amount').value),currency:byId('currency').value,scenario:scenario.value,merchant_id:Number(byId('merchant').value)})});
+      const item = await response.json();
+      if (!response.ok) {
+        const prefix = item.code === 'idempotency_conflict' ? 'Конфликт ключа · ' : '';
+        result.textContent = prefix + (item.detail || JSON.stringify(item));
+        return;
+      }
       selected = item.id;
-      byId('message').textContent = 'Принято · ' + item.id.slice(0,8) + '. Для нового платежа смените ключ.';
-      await loadDetail();
-      await refresh();
-    } catch(error) { showError(error); }
+      result.textContent = (response.status === 201 ? 'Платёж создан' : 'Повтор запроса · тот же платёж') + ' · ' + item.id.slice(0,8);
+      refresh().catch(showError);
+    } catch(error) {
+      result.textContent = error.message;
+    } finally {
+      newKey.disabled = false;
+      submit.disabled = false;
+    }
   };
 }
 if (check) check.onclick = async () => {
@@ -184,5 +259,6 @@ if (check) check.onclick = async () => {
   catch(error) { showError(error); }
 };
 if (!administrator) setInterval(() => refresh().catch(showError),2000);
+loadBalances();
 </script>
 {% endblock %}

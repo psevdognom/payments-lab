@@ -23,9 +23,9 @@ from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from . import diagnostics, services
+from . import balances, diagnostics, services
 from .forms import ProfileForm, StatisticsFilter
-from .models import CURRENCIES, Payment, Profile, Role, Scenario, State
+from .models import AccountBalance, CURRENCIES, Payment, Profile, Role, Scenario, State
 from .permissions import is_lab_admin
 from .serializers import Callback, Order, PaymentView
 from .throttles import MerchantThrottle
@@ -195,9 +195,27 @@ class PaymentsAPIView(APIView):
         form.is_valid(raise_exception=True)
         try:
             payment, created = services.create_payment(key, buyer=request.user.profile, **form.validated_data)
+        except balances.InsufficientFunds as error:
+            return Response({"code": "insufficient_funds", "detail": str(error)}, status=409)
         except services.Conflict as error:
-            return Response({"detail": str(error)}, status=409)
+            return Response({"code": "idempotency_conflict", "detail": str(error)}, status=409)
         return Response(PaymentView(payment).data, status=201 if created else 200)
+
+
+@method_decorator(never_cache, name="dispatch")
+class BalancesAPIView(APIView):
+    http_method_names = ["get", "options"]
+    permission_classes = [HasPaymentAccess]
+
+    def get(self, request):
+        if is_lab_admin(request.user) or request.user.profile.role not in (Role.BUYER, Role.MERCHANT):
+            raise PermissionDenied
+        rows = {row.currency: row for row in AccountBalance.objects.filter(profile=request.user.profile)}
+        return Response([
+            {"currency": currency, "available": str(rows[currency].available), "reserved": str(rows[currency].reserved)}
+            if currency in rows else {"currency": currency, "available": "0", "reserved": "0"}
+            for currency in CURRENCIES
+        ])
 
 
 @method_decorator(never_cache, name="dispatch")

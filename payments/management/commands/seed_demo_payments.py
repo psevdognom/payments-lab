@@ -6,7 +6,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.db.models import Prefetch
 
-from payments import services
+from payments import balances, services
 from payments.lab_accounts import ensure_account, set_generated_password
 from payments.models import ARCHIVE_USERNAME, CURRENCIES, Job, Payment, Profile, Role, Scenario, State
 
@@ -32,6 +32,7 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument("--timeout", type=int, default=240, help="Время ожидания результатов в секундах")
+        parser.add_argument("--accounts-only", action="store_true", help="Создаёт аккаунты без отправки платежей")
 
     def handle(self, *args, **options):
         if options["timeout"] < 1:
@@ -42,6 +43,8 @@ class Command(BaseCommand):
         except ValueError as error:
             raise CommandError(str(error)) from error
         self.activate_archive()
+        if options["accounts_only"]:
+            return
 
         pending = set()
         created_count = 0
@@ -52,6 +55,10 @@ class Command(BaseCommand):
                 created_count += created
         except services.Conflict as error:
             raise CommandError(f"Параметры тестового платежа {order['key']} изменились: {error}") from error
+        except balances.InsufficientFunds as error:
+            buyer = order["buyer"].user.username
+            currency = order["currency"]
+            raise CommandError(f"{order['key']}: пополните баланс через fund_lab_account {buyer} {currency} <сумма>") from error
         self.stdout.write(f"Новых платежей: {created_count}. Размер партии: {len(pending)}.")
         self.wait_for_payments(pending, options["timeout"])
         self.stdout.write(self.style.SUCCESS("Оплачено: 80. Отклонено: 20. Реестр PSP и аудит проверены."))

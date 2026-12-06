@@ -42,6 +42,18 @@ class Profile(models.Model):
         return self.display_name
 
 
+class AccountBalance(models.Model):
+    profile = models.ForeignKey(Profile, on_delete=models.PROTECT)
+    currency = models.CharField(max_length=3, choices=[(code, code) for code in CURRENCIES])
+    available = models.PositiveBigIntegerField(default=0)
+    reserved = models.PositiveBigIntegerField(default=0)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["profile", "currency"], name="account_balance_profile_currency"),
+        ]
+
+
 class Payment(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     key = models.CharField(max_length=96)
@@ -50,6 +62,7 @@ class Payment(models.Model):
     amount = models.PositiveBigIntegerField()
     currency = models.CharField(max_length=3)
     scenario = models.CharField(max_length=16, choices=Scenario.choices)
+    tracks_balance = models.BooleanField(default=False, editable=False)
     state = models.CharField(max_length=16, choices=State.choices, default=State.PENDING)
     charges = models.PositiveIntegerField(default=0)
     checks = models.PositiveIntegerField(default=0)

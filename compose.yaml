@@ -49,6 +49,25 @@ services:
       - "127.0.0.1:27017:27017"
     volumes:
       - auditdata:/data/db
+  mongo-ui:
+    image: dbgate/dbgate:7.3.7
+    ports:
+      - "127.0.0.1:${MONGO_UI_PORT:-8081}:3000"
+    environment:
+      LOGIN: ${MONGO_UI_USER:-lab}
+      PASSWORD: ${MONGO_UI_PASSWORD:-lab-local}
+      CONNECTIONS: mongo
+      LABEL_mongo: Payments Lab MongoDB
+      ENGINE_mongo: mongo@dbgate-plugin-mongo
+      URL_mongo: mongodb://mongo:27017/payments
+      READONLY_mongo: "true"
+      ALLOWED_DATABASES_mongo: payments
+      SINGLE_CONNECTION: mongo
+      SINGLE_DATABASE: payments
+      USAGE_ANALYTICS: "false"
+    depends_on:
+      mongo:
+        condition: service_started
   psp:
     <<: *app
     command: python -m mock_psp.server

@@ -20,6 +20,7 @@ urlpatterns = [
     path("statistics/", views.statistics, name="statistics"),
     path("payments/<uuid:payment_id>/diagnostics/", views.payment_diagnostics, name="payment_diagnostics"),
     path("health/", views.health),
+    path("api/balances/", views.BalancesAPIView.as_view(), name="balances"),
     path("api/payments/", views.PaymentsAPIView.as_view()),
     path("api/payments/<uuid:payment_id>/", views.PaymentDetailAPIView.as_view()),
     path("api/payments/<uuid:payment_id>/reconcile/", views.PaymentReconcileAPIView.as_view()),

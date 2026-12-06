@@ -5,7 +5,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from rest_framework.test import APIClient
 
 from infrastructure.rate_limit import RateLimitResult
-from payments import services
+from payments import balances, services
 from payments.management.commands.seed_demo_payments import demo_orders
 from payments.models import Payment, Role, Scenario, State
 from payments.tests.test_flow import PaymentFixtures, account
@@ -17,6 +17,8 @@ class AccountAccess(PaymentFixtures):
     def setUpTestData(cls):
         super().setUpTestData()
         cls.other_buyer = account("other-buyer", Role.BUYER)
+        balances.fund(cls.other_buyer, "USD", 25000)
+        balances.fund(cls.other_buyer, "EUR", 25000)
         cls.other_merchant = account("other-merchant", Role.MERCHANT)
         cls.archive = account("lab-archive", Role.ARCHIVE)
 
