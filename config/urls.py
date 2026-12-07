@@ -25,6 +25,7 @@ urlpatterns = [
     path("api/balances/", views.BalancesAPIView.as_view(), name="balances"),
     path("api/topups/", views.TopUpsAPIView.as_view(), name="topups"),
     path("api/topups/<uuid:topup_id>/", views.TopUpDetailAPIView.as_view(), name="topup_detail"),
+    path("api/topups/<uuid:topup_id>/simulate-transfer/", views.SimulatedTransferAPIView.as_view(), name="simulate_transfer"),
     path("api/payments/", views.PaymentsAPIView.as_view()),
     path("api/payments/<uuid:payment_id>/", views.PaymentDetailAPIView.as_view()),
     path("api/payments/<uuid:payment_id>/reconcile/", views.PaymentReconcileAPIView.as_view()),

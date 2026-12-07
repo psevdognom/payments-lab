@@ -7,8 +7,9 @@ from django.utils import timezone
 
 from infrastructure.observability import log_event
 
-from . import balances
-from .models import BrokerFault, Job, TopUp, TopUpState, TopUpStep
+from . import balances, crypto
+from .crypto_gateway import CryptoResult
+from .models import BrokerFault, CryptoInvoice, Job, Scenario, TopUp, TopUpState, TopUpStep
 from .provider_codes import DEFAULT_TOPUP_PROVIDER
 from .services import Conflict
 from .topup_providers import get_topup_provider
@@ -16,18 +17,44 @@ from .topup_providers import get_topup_provider
 SUBMIT = "submit"
 VERIFY = "verify"
 RETRY_SECONDS = 5
+FINAL = (TopUpState.SUCCEEDED, TopUpState.DECLINED, TopUpState.EXPIRED)
 log = logging.getLogger(__name__)
+
+
+class InvalidCryptoTopUp(ValueError):
+    pass
 
 
 @transaction.atomic
 def create_topup(key, amount, currency, scenario, *, buyer, broker_fault=BrokerFault.NONE,
-                 provider=DEFAULT_TOPUP_PROVIDER):
+                 provider=DEFAULT_TOPUP_PROVIDER, crypto_asset=None, crypto_network=None):
     get_topup_provider(provider)
     details = dict(amount=amount, currency=currency, scenario=scenario, broker_fault=broker_fault, provider=provider)
-    topup, created = TopUp.objects.get_or_create(buyer=buyer, key=key, defaults=details)
+    has_crypto_details = crypto_asset is not None or crypto_network is not None
+    if has_crypto_details and (provider != "crypto" or crypto_network not in crypto.NETWORKS_BY_ASSET.get(crypto_asset, ())):
+        raise InvalidCryptoTopUp("Выберите допустимую пару актива и сети для Crypto")
+    if provider == "crypto" and not has_crypto_details:
+        topup = TopUp.objects.filter(buyer=buyer, key=key).first()
+        if topup is None:
+            raise InvalidCryptoTopUp("Для нового криптопополнения укажите актив и сеть")
+        created = False
+    else:
+        topup, created = TopUp.objects.get_or_create(buyer=buyer, key=key, defaults=details)
     if any(getattr(topup, field) != value for field, value in details.items()):
         raise Conflict("Этот ключ уже использован с другими параметрами")
+    if not created:
+        invoice = getattr(topup, "crypto_invoice", None)
+        saved_pair = (invoice.asset, invoice.network) if invoice else (None, None)
+        if saved_pair != (crypto_asset, crypto_network):
+            raise Conflict("Этот ключ уже использован с другими параметрами")
     if created:
+        if has_crypto_details:
+            if scenario != Scenario.SUCCESS:
+                raise InvalidCryptoTopUp("Для криптопополнения используется сценарий перевода из тестового кошелька")
+            CryptoInvoice.objects.create(
+                topup=topup, asset=crypto_asset, network=crypto_network,
+                units=crypto.quote_units(amount, currency, crypto_asset),
+            )
         job = Job.objects.create(topup=topup, kind=SUBMIT)
         TopUpStep.objects.create(topup=topup, kind=TopUpStep.Kind.ACCEPTED, reason="Заявка поставлена в очередь")
         transaction.on_commit(partial(log_event, log, logging.INFO, "topup_accepted", "Top-up queued",
@@ -51,9 +78,31 @@ def execute(job):
     topup = job.topup
     if topup.broker_fault == job.kind and not _broker_stage_ready(job, topup):
         return
-    provider = get_topup_provider(topup.provider)
+    provider = get_topup_provider(
+        topup.provider, legacy_crypto=topup.provider == "crypto" and not hasattr(topup, "crypto_invoice"),
+    )
     result = provider.submit(topup) if job.kind == SUBMIT else provider.verify(topup)
     finish(job.pk, job.generation, result)
+
+
+def _record_crypto_progress(invoice, snapshot, *, expired):
+    events = []
+    if invoice.expires_at is None:
+        events.append((TopUpStep.Kind.INVOICE_READY, "Mock PSP выпустил счёт"))
+    if snapshot.transfer_id and not invoice.transfer_id:
+        events.append((TopUpStep.Kind.TRANSFER_SEEN, "Mock PSP обнаружил тестовый перевод"))
+    required = crypto.REQUIRED_CONFIRMATIONS[invoice.network]
+    if invoice.confirmations < required == snapshot.confirmations:
+        events.append((TopUpStep.Kind.CRYPTO_CONFIRMED, f"Получено подтверждений · {required}/{required}"))
+    if expired:
+        events.append((TopUpStep.Kind.CRYPTO_EXPIRED, "Срок счёта истёк до получения перевода"))
+
+    invoice.expires_at = snapshot.expires_at
+    invoice.transfer_id = snapshot.transfer_id
+    invoice.confirmations = snapshot.confirmations
+    invoice.save(update_fields=["expires_at", "transfer_id", "confirmations"])
+    for kind, reason in events:
+        TopUpStep.objects.create(topup_id=invoice.topup_id, kind=kind, reason=reason)
 
 
 @transaction.atomic
@@ -64,9 +113,13 @@ def finish(job_id, generation, result):
                   topup_id=str(job.topup_id), job_id=job.pk, generation=generation)
         return
     topup = TopUp.objects.select_for_update().get(pk=job.topup_id)
+    previous_reason = topup.reason
+    invoice = getattr(topup, "crypto_invoice", None) if topup.provider == "crypto" else None
+    snapshot = result.snapshot if isinstance(result, CryptoResult) else None
     topup.state = TopUpState.CHECKING
     topup.reason = result.reason
-    if job.kind == VERIFY and result.outcome == TopUpState.SUCCEEDED:
+    verified = invoice is None or (snapshot and snapshot.status == "confirmed")
+    if job.kind == VERIFY and result.outcome == TopUpState.SUCCEEDED and verified:
         try:
             balances.fund(topup.buyer, topup.currency, topup.amount)
         except balances.BalanceLimitExceeded:
@@ -77,13 +130,18 @@ def finish(job_id, generation, result):
             topup.state = TopUpState.SUCCEEDED
     elif job.kind == VERIFY and result.outcome == TopUpState.DECLINED:
         topup.state = TopUpState.DECLINED
+    elif job.kind == VERIFY and invoice and snapshot and result.outcome == TopUpState.EXPIRED:
+        topup.state = TopUpState.EXPIRED
 
     topup.save(update_fields=["state", "reason"])
     kind = TopUpStep.Kind.SUBMIT if job.kind == SUBMIT else TopUpStep.Kind.VERIFY
-    TopUpStep.objects.create(topup=topup, kind=kind, reason=topup.reason)
+    if not invoice or job.kind == SUBMIT or (not snapshot and previous_reason != topup.reason):
+        TopUpStep.objects.create(topup=topup, kind=kind, reason=topup.reason)
+    if invoice and snapshot:
+        _record_crypto_progress(invoice, snapshot, expired=topup.state == TopUpState.EXPIRED)
     if topup.state == TopUpState.SUCCEEDED:
         TopUpStep.objects.create(topup=topup, kind=TopUpStep.Kind.CREDIT, reason="Сумма зачислена на доступный баланс")
-    job.done = topup.state in (TopUpState.SUCCEEDED, TopUpState.DECLINED)
+    job.done = topup.state in FINAL
     if not job.done:
         delay = 0 if job.kind == SUBMIT else RETRY_SECONDS
         job.kind = SUBMIT if result.outcome == "missing" else VERIFY

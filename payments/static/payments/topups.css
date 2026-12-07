@@ -39,6 +39,7 @@
   cursor: pointer;
 }
 .topup-case:has(input:checked) { border-color: var(--green); background: #eaf4ed; }
+[hidden].topup-cases { display: none; }
 .topup-case input { width: auto; margin: 0.32rem 0 0; accent-color: var(--green); }
 .topup-case strong { display: block; }
 .topup-case small { display: block; color: var(--muted); font-size: 0.85rem; font-weight: 400; }
@@ -62,6 +63,15 @@
 .topup-state[data-state="checking"] { background: #fcf0d1; color: #684610; }
 .topup-state[data-state="succeeded"] { background: #dcefe3; color: #15543d; }
 .topup-state[data-state="declined"] { background: #fcebe6; color: #842e27; }
+.topup-state[data-state="expired"] { color: var(--muted); }
+.crypto-invoice { margin-block: 1rem; padding: 1rem; border: 1px solid var(--line); border-radius: 8px; }
+.crypto-invoice h3 { margin: 0; }
+.crypto-copy { display: flex; flex-wrap: wrap; gap: 0.45rem; }
+.crypto-copy input { flex: 1 1 16rem; min-width: 0; }
+.crypto-invoice .code, .mock-wallet [role="status"] { overflow-wrap: anywhere; }
+.mock-wallet { width: min(28rem, calc(100% - 2rem)); padding: 1.25rem; border: 1px solid var(--line); border-radius: 8px; }
+.mock-wallet::backdrop { background: rgb(22 35 29 / 50%); }
+.mock-wallet h2 { margin-top: 0; }
 .topup-timeline { list-style: none; margin: 0; padding: 0; }
 .topup-timeline li {
   position: relative;

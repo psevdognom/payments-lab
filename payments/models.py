@@ -4,6 +4,7 @@ from django.conf import settings
 from django.db import models
 from django.utils import timezone
 
+from . import crypto
 from .provider_codes import DEFAULT_TOPUP_PROVIDER, TOPUP_PROVIDER_LABELS
 
 
@@ -30,6 +31,7 @@ class TopUpState(models.TextChoices):
     CHECKING = "checking", "Сверка с PSP"
     SUCCEEDED = "succeeded", "Зачислено"
     DECLINED = "declined", "Отклонено"
+    EXPIRED = "expired", "Срок истёк"
 
 
 class BrokerFault(models.TextChoices):
@@ -113,6 +115,20 @@ class TopUp(models.Model):
         ]
 
 
+class CryptoInvoice(models.Model):
+    topup = models.OneToOneField(TopUp, on_delete=models.CASCADE, related_name="crypto_invoice")
+    asset = models.CharField(max_length=4)
+    network = models.CharField(max_length=8)
+    units = models.DecimalField(max_digits=30, decimal_places=0)
+    expires_at = models.PositiveBigIntegerField(null=True)
+    transfer_id = models.CharField(max_length=39, blank=True)
+    confirmations = models.PositiveSmallIntegerField(default=0)
+
+    @property
+    def destination(self):
+        return crypto.destination(self.topup_id, self.network)
+
+
 class TopUpStep(models.Model):
     class Kind(models.TextChoices):
         ACCEPTED = "accepted", "Заявка принята"
@@ -121,6 +137,10 @@ class TopUpStep(models.Model):
         CREDIT = "credit", "Зачисление"
         BROKER_WAIT = "broker_wait", "Имитация сбоя RabbitMQ"
         BROKER_RETRY = "broker_retry", "Публикация возобновлена"
+        INVOICE_READY = "invoice_ready", "Счёт создан"
+        TRANSFER_SEEN = "transfer_seen", "Перевод обнаружен"
+        CRYPTO_CONFIRMED = "crypto_confirmed", "Перевод подтверждён"
+        CRYPTO_EXPIRED = "crypto_expired", "Срок счёта истёк"
 
     topup = models.ForeignKey(TopUp, related_name="steps", on_delete=models.CASCADE)
     kind = models.CharField(max_length=16, choices=Kind.choices)

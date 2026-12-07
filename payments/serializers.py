@@ -1,5 +1,6 @@
 from rest_framework import serializers
 
+from . import crypto
 from .models import BrokerFault, CURRENCIES, TOPUP_SCENARIOS, Payment, Profile, Role, Scenario, State, TopUp
 from .provider_codes import DEFAULT_TOPUP_PROVIDER, TOPUP_PROVIDER_LABELS
 
@@ -29,6 +30,8 @@ class TopUpOrder(serializers.Serializer):
     scenario = serializers.ChoiceField(choices=TOPUP_SCENARIOS, default=Scenario.SUCCESS)
     provider = serializers.ChoiceField(choices=tuple(TOPUP_PROVIDER_LABELS), default=DEFAULT_TOPUP_PROVIDER)
     broker_fault = serializers.ChoiceField(choices=BrokerFault.values, default=BrokerFault.NONE)
+    crypto_asset = serializers.ChoiceField(choices=tuple(crypto.ASSET_DECIMALS), required=False)
+    crypto_network = serializers.ChoiceField(choices=tuple(crypto.NETWORK_LABELS), required=False)
 
 
 class AdminTopUpOrder(TopUpOrder, BuyerSelection):
@@ -39,6 +42,29 @@ class TopUpView(serializers.ModelSerializer):
     class Meta:
         model = TopUp
         fields = ["id", "amount", "currency", "scenario", "provider", "broker_fault", "state", "reason", "created"]
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        invoice = getattr(instance, "crypto_invoice", None) if instance.provider == "crypto" else None
+        if invoice:
+            data.update(crypto_asset=invoice.asset, crypto_network=invoice.network)
+        return data
+
+
+class SimulatedTransfer(serializers.Serializer):
+    asset = serializers.ChoiceField(choices=tuple(crypto.ASSET_DECIMALS))
+    network = serializers.ChoiceField(choices=tuple(crypto.NETWORK_LABELS))
+    destination = serializers.CharField(max_length=64, trim_whitespace=False)
+    amount = serializers.CharField(max_length=48, trim_whitespace=False)
+
+    def validate(self, attrs):
+        if not isinstance(self.initial_data["amount"], str):
+            raise serializers.ValidationError({"amount": "Введите сумму десятичной строкой"})
+        try:
+            attrs["units"] = str(crypto.parse_amount(attrs.pop("amount"), attrs["asset"]))
+        except ValueError as error:
+            raise serializers.ValidationError({"amount": str(error)}) from error
+        return attrs
 
 
 class CounterpartyView(serializers.ModelSerializer):

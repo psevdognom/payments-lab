@@ -1,7 +1,7 @@
 {% extends "payments/base.html" %}
 {% load l10n static %}
 {% block title %}{% if lab %}Тестирование пополнений{% else %}Пополнения{% endif %} · Payments Lab{% endblock %}
-{% block styles %}<link rel="stylesheet" href="{% static 'payments/topups.css' %}?v=3">{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{% static 'payments/topups.css' %}?v=4">{% endblock %}
 {% block content %}
   <div id="topups-page" data-api="{% url 'topups' %}" data-balances="{% url 'balances' %}">
     <h1>{% if lab %}Тестирование пополнений{% else %}Пополнения{% endif %}</h1>
@@ -61,7 +61,22 @@
               {% for code, label in topup_providers.items %}<option value="{{ code }}">{{ label }}</option>{% endfor %}
             </select>
 
-            <fieldset class="topup-cases">
+            <fieldset id="crypto-options" class="topup-inputs" hidden disabled>
+              <div class="pair">
+                <div>
+                  <label for="crypto-asset">Актив</label>
+                  <select id="crypto-asset" name="crypto_asset">
+                    {% for asset in crypto_networks %}<option>{{ asset }}</option>{% endfor %}
+                  </select>
+                </div>
+                <div>
+                  <label for="crypto-network">Сеть</label>
+                  <select id="crypto-network" name="crypto_network" required></select>
+                </div>
+              </div>
+            </fieldset>
+
+            <fieldset id="topup-cases" class="topup-cases">
               <legend>{% if lab %}Вариант проверки{% else %}Сценарий Mock PSP{% endif %}</legend>
               {% for value, fault, label, help in topup_cases %}
                 <label class="topup-case">
@@ -95,6 +110,26 @@
             <dt>UUID</dt><dd id="selected-id" class="code"></dd>
             <dt>Ключ запроса</dt><dd id="selected-key" class="code"></dd>
           </dl>
+          <section id="crypto-invoice" class="crypto-invoice" aria-labelledby="crypto-invoice-title" hidden>
+            <h3 id="crypto-invoice-title">Учебный криптосчёт</h3>
+            <p id="crypto-invoice-status" role="status"></p>
+            <div id="crypto-invoice-address" hidden>
+              <dl class="account topup-identifiers">
+                <dt>К отправке</dt><dd id="crypto-invoice-amount"></dd>
+                <dt>Сеть</dt><dd id="crypto-invoice-network"></dd>
+              </dl>
+              <label for="crypto-invoice-destination">Тестовый адрес</label>
+              <div class="crypto-copy">
+                <input id="crypto-invoice-destination" class="code" readonly>
+                <button id="copy-destination" type="button">Копировать</button>
+              </div>
+              <p id="copy-destination-result" class="form-help" role="status"></p>
+              <p id="crypto-expiry" class="form-help"></p>
+              <p id="crypto-confirmations" class="form-help"></p>
+              <p id="crypto-transfer-reference" class="code" hidden></p>
+              <button id="open-mock-wallet" class="primary" type="button">Открыть тестовый кошелёк</button>
+            </div>
+          </section>
           {% if lab %}<p id="topup-run-result" class="topup-run-result" role="status"></p>{% endif %}
           <ol id="topup-timeline" class="topup-timeline" aria-label="Хронология пополнения"></ol>
           <p id="topup-legacy-reason" class="muted form-help"></p>
@@ -123,12 +158,42 @@
       </div>
     </section>
   </div>
+  <dialog id="mock-wallet" class="mock-wallet" aria-labelledby="mock-wallet-title">
+    <h2 id="mock-wallet-title">Тестовый кошелёк</h2>
+    <form id="mock-wallet-form">
+      <label for="wallet-destination">Тестовый адрес</label>
+      <input id="wallet-destination" class="code" readonly>
+      <div class="pair">
+        <div>
+          <label for="wallet-asset">Актив</label>
+          <select id="wallet-asset"{% if not lab %} disabled{% endif %}>
+            {% for asset in crypto_networks %}<option>{{ asset }}</option>{% endfor %}
+          </select>
+        </div>
+        <div>
+          <label for="wallet-network">Сеть</label>
+          <select id="wallet-network"{% if not lab %} disabled{% endif %}>
+            {% for code, label in crypto_network_labels.items %}<option value="{{ code }}">{{ label }}</option>{% endfor %}
+          </select>
+        </div>
+      </div>
+      <label for="wallet-amount">Сумма</label>
+      <input id="wallet-amount" type="text" inputmode="decimal" maxlength="48" required{% if not lab %} readonly{% endif %}>
+      <p id="wallet-result" class="form-help" role="status"></p>
+      <div class="topup-actions">
+        <button id="send-mock-transfer" class="primary" type="submit">Отправить тестовый перевод</button>
+        <button id="close-mock-wallet" type="button">Закрыть</button>
+      </div>
+    </form>
+  </dialog>
 {% endblock %}
 {% block scripts %}
   {{ topup_scenarios|json_script:"topup-scenarios" }}
   {{ topup_providers|json_script:"topup-providers" }}
+  {{ crypto_networks|json_script:"crypto-networks" }}
+  {{ crypto_network_labels|json_script:"crypto-network-labels" }}
   {{ topup_broker_faults|json_script:"topup-broker-faults" }}
   {{ topup_states|json_script:"topup-states" }}
   {{ topup_step_kinds|json_script:"topup-step-kinds" }}
-  <script src="{% static 'payments/topups.js' %}?v=4" defer></script>
+  <script src="{% static 'payments/topups.js' %}?v=5" defer></script>
 {% endblock %}

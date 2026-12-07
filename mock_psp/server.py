@@ -17,6 +17,8 @@ import sentry_sdk
 from infrastructure.observability import configure_logging, init_sentry, log_event, service_name
 from payments.provider_codes import DEFAULT_TOPUP_PROVIDER, TOPUP_PROVIDER_LABELS
 
+from . import crypto_invoices
+
 LEDGER = os.getenv("LEDGER_PATH", "ledger.sqlite3")
 SECRET = os.getenv("WEBHOOK_SECRET", "change-this-local-lab-secret")
 CALLBACK = os.getenv("CALLBACK_URL", "http://localhost:8000/api/webhooks/psp/")
@@ -49,6 +51,7 @@ def initialize():
         columns = connection.execute("PRAGMA table_info(topups)")
         if not any(column["name"] == "provider" for column in columns):
             connection.execute("ALTER TABLE topups ADD COLUMN provider TEXT NOT NULL DEFAULT 'mock'")
+        crypto_invoices.initialize(connection)
 
 
 def charge(payment_id, data):
@@ -163,11 +166,17 @@ class Handler(BaseHTTPRequestHandler):
     def log_error(self, fmt, *args):
         log_event(log, logging.WARNING, "psp_http_rejected", "Mock PSP rejected malformed HTTP")
 
-    def operation_data(self, scenarios):
+    def request_data(self):
         size = int(self.headers.get("Content-Length", "0"))
         if not 0 < size <= 2048:
             raise ValueError
         data = json.loads(self.rfile.read(size))
+        if not isinstance(data, dict):
+            raise ValueError
+        return data
+
+    def operation_data(self, scenarios):
+        data = self.request_data()
         if (type(data["amount"]) is not int or not 1 <= data["amount"] <= 10**12
                 or data["currency"] not in ("RUB", "USD", "EUR") or data["scenario"] not in scenarios):
             raise ValueError
@@ -190,6 +199,9 @@ class Handler(BaseHTTPRequestHandler):
             log_event(log, logging.DEBUG, "psp_client_disconnected", "Mock PSP client disconnected", **operation)
 
     def do_GET(self):
+        if self.path.startswith("/crypto/invoices/"):
+            self.crypto_invoice()
+            return
         try:
             if self.path.startswith("/topups/"):
                 topup_id = self.identifier("/topups/")
@@ -201,6 +213,9 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404, {"error": "unknown resource"})
 
     def do_POST(self):
+        if self.path.startswith("/crypto/invoices/"):
+            self.crypto_invoice()
+            return
         if self.path.startswith("/topups/"):
             self.post_topup()
             return
@@ -232,6 +247,26 @@ class Handler(BaseHTTPRequestHandler):
                       topup_id=topup_id)
             time.sleep(3)
         self.reply(code, payload, topup_id=topup_id, route="/topups/{topup_id}")
+
+    def crypto_invoice(self):
+        prefix = "/crypto/invoices/"
+        suffix = "/transfer"
+        transfer = self.command == "POST" and self.path.endswith(suffix)
+        identifier = self.path[len(prefix):-len(suffix)] if transfer else self.path[len(prefix):]
+        route = prefix + "{topup_id}" + (suffix if transfer else "")
+        try:
+            topup_id = str(uuid.UUID(identifier))
+            with closing(connect()) as ledger, ledger:
+                if self.command == "GET":
+                    code, payload = crypto_invoices.lookup(ledger, topup_id)
+                elif transfer:
+                    code, payload = crypto_invoices.send_transfer(ledger, topup_id, self.request_data())
+                else:
+                    code, payload = crypto_invoices.create(ledger, topup_id, self.request_data())
+        except (KeyError, ValueError, TypeError):
+            self.reply(400, {"error": "invalid_crypto_request"}, route=route)
+            return
+        self.reply(code, payload, topup_id=topup_id, route=route)
 
 
 class PSPServer(ThreadingHTTPServer):

@@ -10,6 +10,8 @@ const requestsUrl = page.dataset.api;
 const csrf = form.elements.csrfmiddlewaretoken.value;
 const scenarios = readLabels('topup-scenarios');
 const providers = JSON.parse(byId('topup-providers').textContent);
+const cryptoNetworks = JSON.parse(byId('crypto-networks').textContent);
+const networkLabels = JSON.parse(byId('crypto-network-labels').textContent);
 const brokerFaults = readLabels('topup-broker-faults');
 const states = readLabels('topup-states');
 const steps = readLabels('topup-step-kinds');
@@ -19,6 +21,20 @@ const replayResult = byId('topup-replay-result');
 const replayButton = byId('replay-topup');
 const conflictButton = byId('conflict-topup');
 const journalBody = byId('topup-rows');
+const providerSelect = byId('topup-provider');
+const cryptoAsset = byId('crypto-asset');
+const cryptoNetwork = byId('crypto-network');
+const wallet = byId('mock-wallet');
+const walletForm = byId('mock-wallet-form');
+const walletResult = byId('wallet-result');
+const walletSend = byId('send-mock-transfer');
+const invoiceStatuses = {
+  creating: 'Готовим счёт…',
+  awaiting_transfer: 'Ожидаем перевод из тестового кошелька.',
+  confirming: 'Перевод обнаружен. Ожидаем подтверждения.',
+  confirmed: 'Перевод подтверждён.',
+  expired: 'Срок счёта истёк.',
+};
 
 const openingParams = new URL(window.location.href).searchParams;
 let selectedId = openingParams.get('id');
@@ -28,6 +44,8 @@ let detailSnapshot;
 let detailRequest = 0;
 let scope = 0;
 let refreshingScope = null;
+let walletReceipt;
+let walletRequest;
 
 function money(amount, currency) {
   const minor = BigInt(amount);
@@ -54,8 +72,8 @@ function scopedUrl(path) {
   return url;
 }
 
-function post(key, {amount, currency, scenario, provider, broker_fault}) {
-  const order = {amount, currency, scenario, provider, broker_fault};
+function post(key, {amount, currency, scenario, provider, broker_fault, crypto_asset, crypto_network}) {
+  const order = {amount, currency, scenario, provider, broker_fault, crypto_asset, crypto_network};
   if (buyerSelect) order.buyer_id = buyerSelect.value;
   return fetch(requestsUrl, {
     method: 'POST',
@@ -95,6 +113,9 @@ function saveSelection() {
 }
 
 function clearDetail(message) {
+  if (wallet.open) wallet.close();
+  walletReceipt = undefined;
+  byId('copy-destination-result').textContent = '';
   selected = undefined;
   detailSnapshot = undefined;
   detailRequest += 1;
@@ -116,7 +137,13 @@ function selectTopUp(id) {
 
 function scenarioLabel(item) {
   if (item.broker_fault && item.broker_fault !== 'none') return brokerFaults[item.broker_fault];
+  if (item.crypto_asset) return 'Тестовый перевод';
   return scenarios[item.scenario];
+}
+
+function providerLabel(item) {
+  const label = providers[item.provider];
+  return item.crypto_asset ? `${label} · ${item.crypto_asset}` : label;
 }
 
 function journalRow(item) {
@@ -130,7 +157,7 @@ function journalRow(item) {
   row.insertCell().append(id);
   row.insertCell().textContent = dateTime.format(new Date(item.created));
   row.insertCell().textContent = money(item.amount, item.currency);
-  row.insertCell().textContent = providers[item.provider];
+  row.insertCell().textContent = providerLabel(item);
   row.insertCell().textContent = scenarioLabel(item);
   const badge = document.createElement('span');
   badge.className = 'topup-state';
@@ -176,17 +203,49 @@ function timelineStep(step) {
   return entry;
 }
 
+function updateInvoiceCountdown() {
+  const invoice = selected?.crypto_invoice;
+  const waiting = invoice?.status === 'awaiting_transfer';
+  const remaining = waiting ? Math.max(0, Math.ceil((Date.parse(invoice.expires_at) - Date.now()) / 1000)) : 0;
+  const expiry = byId('crypto-expiry');
+  expiry.hidden = !waiting;
+  if (waiting) {
+    const seconds = String(remaining % 60).padStart(2, '0');
+    const label = remaining ? `До истечения ${Math.floor(remaining / 60)}:${seconds}` : 'Срок счёта истёк. Ожидаем сверку.';
+    if (expiry.textContent !== label) expiry.textContent = label;
+  }
+  byId('open-mock-wallet').hidden = !remaining || walletReceipt?.id === selectedId;
+}
+
+function renderInvoice(invoice) {
+  byId('crypto-invoice').hidden = !invoice;
+  if (!invoice) return;
+  byId('crypto-invoice-status').textContent = invoiceStatuses[invoice.status];
+  byId('crypto-invoice-address').hidden = !invoice.destination;
+  byId('crypto-invoice-amount').textContent = `${invoice.amount} ${invoice.asset}`;
+  byId('crypto-invoice-network').textContent = networkLabels[invoice.network];
+  byId('crypto-invoice-destination').value = invoice.destination || '';
+  byId('crypto-confirmations').textContent = `Подтверждения ${invoice.confirmations} / ${invoice.required_confirmations}`;
+  const transfer = byId('crypto-transfer-reference');
+  const transferId = invoice.transfer_id || (walletReceipt?.id === selectedId && walletReceipt.transferId);
+  transfer.hidden = !transferId;
+  transfer.textContent = transferId ? `ID перевода ${transferId}` : '';
+  updateInvoiceCountdown();
+}
+
 function renderDetail(item) {
   byId('selected-amount').textContent = money(item.amount, item.currency);
   stateBadge(byId('selected-state'), item.state);
-  byId('selected-provider').textContent = providers[item.provider];
+  byId('selected-provider').textContent = providerLabel(item);
   byId('selected-scenario').textContent = scenarioLabel(item);
   byId('selected-id').textContent = item.id;
   byId('selected-key').textContent = item.key;
   byId('topup-timeline').replaceChildren(...item.history.map(timelineStep));
   byId('topup-legacy-reason').textContent = item.history.length ? '' : item.reason;
+  renderInvoice(item.crypto_invoice);
   const result = byId('topup-run-result');
   if (result) {
+    result.hidden = Boolean(item.crypto_invoice && item.state !== 'succeeded');
     if (item.history.some(step => step.kind === 'credit')) {
       result.textContent = money(item.amount, item.currency) + ' зачислено после сверки.';
     } else if (item.state === 'declined') {
@@ -239,6 +298,21 @@ function setPosting(posting) {
   if (buyerSelect) buyerSelect.disabled = posting || buyerSelect.options.length === 1;
 }
 
+function updateCryptoNetworks() {
+  cryptoNetwork.replaceChildren(...cryptoNetworks[cryptoAsset.value].map(code => new Option(networkLabels[code], code)));
+}
+
+function updateProviderOptions() {
+  const enabled = providerSelect.value === 'crypto';
+  byId('crypto-options').hidden = byId('crypto-options').disabled = !enabled;
+  byId('topup-cases').hidden = byId('topup-cases').disabled = enabled;
+}
+
+providerSelect.addEventListener('change', updateProviderOptions);
+cryptoAsset.addEventListener('change', updateCryptoNetworks);
+updateCryptoNetworks();
+updateProviderOptions();
+
 if (buyerSelect) {
   buyerSelect.value = openingParams.get('buyer_id') || '';
   if (!buyerSelect.value) {
@@ -269,14 +343,14 @@ if (buyerSelect) {
 form.addEventListener('submit', async event => {
   event.preventDefault();
   if (inputs.disabled) return;
-  const {currency, scenario, provider} = Object.fromEntries(new FormData(form));
-  const {brokerFault} = form.querySelector('input[name="scenario"]:checked').dataset;
+  const {currency, scenario = 'success', provider, crypto_asset, crypto_network} = Object.fromEntries(new FormData(form));
+  const brokerFault = provider === 'crypto' ? 'none' : form.querySelector('input[name="scenario"]:checked').dataset.brokerFault;
   const status = byId('topup-result');
   setPosting(true);
   status.textContent = 'Отправка заявки…';
   try {
     const response = await post(keyInput.value, {
-      amount: amountInput.valueAsNumber, currency, scenario, provider, broker_fault: brokerFault,
+      amount: amountInput.valueAsNumber, currency, scenario, provider, broker_fault: brokerFault, crypto_asset, crypto_network,
     });
     const item = await response.json();
     if (!response.ok) {
@@ -329,5 +403,69 @@ journalBody.addEventListener('click', event => {
 });
 replayButton.addEventListener('click', () => replayTopUp(false));
 conflictButton.addEventListener('click', () => replayTopUp(true));
+
+byId('copy-destination').addEventListener('click', async () => {
+  const field = byId('crypto-invoice-destination');
+  const status = byId('copy-destination-result');
+  const id = selectedId;
+  try {
+    await navigator.clipboard.writeText(field.value);
+    if (selectedId === id) status.textContent = 'Тестовый адрес скопирован.';
+  } catch {
+    if (selectedId !== id) return;
+    field.select();
+    status.textContent = 'Скопируйте выделенный адрес.';
+  }
+});
+
+byId('open-mock-wallet').addEventListener('click', () => {
+  const invoice = selected?.crypto_invoice;
+  if (invoice?.status !== 'awaiting_transfer' || walletRequest || walletReceipt?.id === selectedId) return;
+  byId('wallet-destination').value = invoice.destination;
+  byId('wallet-asset').value = invoice.asset;
+  byId('wallet-network').value = invoice.network;
+  byId('wallet-amount').value = invoice.amount;
+  walletResult.textContent = '';
+  walletSend.disabled = false;
+  wallet.showModal();
+});
+byId('close-mock-wallet').addEventListener('click', () => wallet.close());
+
+walletForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (walletRequest || selected?.crypto_invoice?.status !== 'awaiting_transfer' || walletReceipt?.id === selectedId) return;
+  const request = {id: selectedId, scope};
+  walletRequest = request;
+  walletSend.disabled = true;
+  walletResult.textContent = 'Отправляем тестовый перевод…';
+  const transfer = {
+    asset: byId('wallet-asset').value, network: byId('wallet-network').value,
+    destination: byId('wallet-destination').value, amount: byId('wallet-amount').value,
+  };
+  try {
+    const response = await fetch(scopedUrl(`${requestsUrl}${encodeURIComponent(request.id)}/simulate-transfer/`), {
+      method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRFToken': csrf}, body: JSON.stringify(transfer),
+    });
+    const data = await response.json();
+    if (request.id !== selectedId || request.scope !== scope) return;
+    if (!response.ok) {
+      walletResult.textContent = data.detail || data.amount?.[0] || 'Проверьте реквизиты перевода.';
+      return;
+    }
+    walletReceipt = {id: request.id, transferId: data.transfer_id};
+    walletResult.textContent = `Перевод отправлен · ${data.transfer_id}`;
+    renderInvoice(selected.crypto_invoice);
+    void refresh();
+  } catch {
+    if (request.id === selectedId && request.scope === scope) {
+      walletResult.textContent = 'Ответ потерян. Повторите перевод с теми же реквизитами.';
+    }
+  } finally {
+    walletRequest = undefined;
+    walletSend.disabled = walletReceipt?.id === selectedId;
+  }
+});
+
 void refresh();
 window.setInterval(refresh, 2000);
+window.setInterval(updateInvoiceCountdown, 1000);

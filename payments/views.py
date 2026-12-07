@@ -4,6 +4,7 @@ import logging
 import re
 import time
 import uuid
+from datetime import UTC, datetime
 from decimal import Decimal
 
 from django.conf import settings
@@ -27,14 +28,16 @@ from rest_framework.views import APIView
 
 from infrastructure.observability import log_event
 
-from . import balances, diagnostics, services, topups
+from . import balances, crypto, crypto_gateway, diagnostics, services, topups
 from .forms import ProfileForm, StatisticsFilter
 from .models import (
     AccountBalance, BrokerFault, CURRENCIES, Payment, Profile, Role, Scenario, State, TopUp, TopUpState, TopUpStep,
 )
 from .permissions import is_buyer, is_lab_admin
 from .provider_codes import TOPUP_PROVIDER_LABELS
-from .serializers import AdminOrder, AdminTopUpOrder, BuyerSelection, Callback, Order, PaymentView, TopUpOrder, TopUpView
+from .serializers import (
+    AdminOrder, AdminTopUpOrder, BuyerSelection, Callback, Order, PaymentView, SimulatedTransfer, TopUpOrder, TopUpView,
+)
 from .throttles import MerchantThrottle
 
 log = logging.getLogger("payments.panel")
@@ -160,6 +163,8 @@ def topup_page(request, lab=False):
         "topup_cases": TOPUP_CASES + TOPUP_BROKER_CASES if lab else TOPUP_CASES,
         "topup_scenarios": [(value, label) for value, _, label, _ in TOPUP_CASES],
         "topup_providers": TOPUP_PROVIDER_LABELS,
+        "crypto_networks": crypto.NETWORKS_BY_ASSET,
+        "crypto_network_labels": crypto.NETWORK_LABELS,
         "topup_broker_faults": BrokerFault.choices,
         "topup_states": TopUpState.choices,
         "topup_step_kinds": TopUpStep.Kind.choices,
@@ -299,7 +304,7 @@ class TopUpsAPIView(APIView):
     permission_classes = [HasTopUpAccess]
 
     def get(self, request):
-        rows = TopUp.objects.filter(buyer=balance_owner(request)).order_by("-created", "-pk")
+        rows = TopUp.objects.filter(buyer=balance_owner(request)).select_related("crypto_invoice").order_by("-created", "-pk")
         return Response(TopUpView(rows[:PAYMENTS_PAGE_SIZE], many=True).data)
 
     def post(self, request):
@@ -314,6 +319,8 @@ class TopUpsAPIView(APIView):
             order["buyer"] = request.user.profile
         try:
             topup, created = topups.create_topup(key, **order)
+        except topups.InvalidCryptoTopUp as error:
+            return Response({"detail": str(error)}, status=400)
         except services.Conflict as error:
             log_event(log, logging.WARNING, "topup_idempotency_conflict", "Top-up idempotency conflict")
             return Response({"code": "idempotency_conflict", "detail": str(error)}, status=409)
@@ -326,16 +333,60 @@ class TopUpsAPIView(APIView):
 class TopUpDetailAPIView(APIView):
     http_method_names = ["get", "options"]
     permission_classes = [HasTopUpAccess]
+    throttle_classes = [MerchantThrottle]
 
     def get(self, request, topup_id):
         buyer = balance_owner(request)
         steps = TopUpStep.objects.filter(topup_id=OuterRef("pk")).order_by("pk")
         history = ArraySubquery(steps.values(step=JSONObject(kind="kind", reason="reason", created="created")))
-        topup = get_object_or_404(TopUp.objects.annotate(history=history), buyer=buyer, pk=topup_id)
+        rows = TopUp.objects.select_related("crypto_invoice").annotate(history=history)
+        topup = get_object_or_404(rows, buyer=buyer, pk=topup_id)
         data = TopUpView(topup).data
         data["key"] = topup.key
         data["history"] = topup.history
+        invoice = getattr(topup, "crypto_invoice", None)
+        if invoice:
+            data["crypto_invoice"] = {
+                "asset": invoice.asset,
+                "network": invoice.network,
+                "amount": crypto.format_amount(invoice.units, invoice.asset),
+                "destination": invoice.destination if invoice.expires_at is not None else None,
+                "expires_at": datetime.fromtimestamp(invoice.expires_at, UTC).isoformat() if invoice.expires_at else None,
+                "transfer_id": invoice.transfer_id or None,
+                "confirmations": invoice.confirmations,
+                "required_confirmations": crypto.REQUIRED_CONFIRMATIONS[invoice.network],
+                "status": crypto.invoice_status(
+                    invoice.expires_at, invoice.transfer_id, invoice.confirmations, invoice.network,
+                    expired=topup.state == TopUpState.EXPIRED,
+                ),
+            }
         return Response(data)
+
+
+@method_decorator(never_cache, name="dispatch")
+class SimulatedTransferAPIView(APIView):
+    http_method_names = ["post", "options"]
+    permission_classes = [HasTopUpAccess]
+    throttle_classes = [MerchantThrottle]
+
+    def post(self, request, topup_id):
+        buyer = balance_owner(request)
+        topup = get_object_or_404(TopUp.objects.select_related("crypto_invoice"), buyer=buyer, pk=topup_id)
+        invoice = getattr(topup, "crypto_invoice", None)
+        if invoice is None or invoice.expires_at is None:
+            return Response({"code": "invoice_pending", "detail": "Криптосчёт ещё недоступен"}, status=409)
+        form = SimulatedTransfer(data=request.data)
+        form.is_valid(raise_exception=True)
+        status, result = crypto_gateway.send_transfer(topup, form.validated_data)
+        if status in (200, 201):
+            return Response({"transfer_id": result}, status=status)
+        messages = {
+            "invoice_missing": "Mock PSP не нашёл счёт",
+            "invoice_expired": "Срок счёта истёк",
+            "transfer_mismatch": "Актив, сеть, адрес или сумма не совпадают со счётом",
+            "unavailable": "Mock PSP недоступен. Повторите перевод с теми же реквизитами",
+        }
+        return Response({"code": result, "detail": messages[result]}, status=status)
 
 
 @method_decorator(never_cache, name="dispatch")
