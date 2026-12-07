@@ -15,6 +15,7 @@ import requests
 import sentry_sdk
 
 from infrastructure.observability import configure_logging, init_sentry, log_event, service_name
+from payments.provider_codes import DEFAULT_TOPUP_PROVIDER, TOPUP_PROVIDER_LABELS
 
 LEDGER = os.getenv("LEDGER_PATH", "ledger.sqlite3")
 SECRET = os.getenv("WEBHOOK_SECRET", "change-this-local-lab-secret")
@@ -29,7 +30,7 @@ def connect():
 
 
 def initialize():
-    with closing(connect()) as connection:
+    with closing(connect()) as connection, connection:
         connection.executescript("""
             CREATE TABLE IF NOT EXISTS charges (
                 payment_id TEXT PRIMARY KEY, amount INTEGER, currency TEXT, scenario TEXT,
@@ -40,9 +41,14 @@ def initialize():
             );
             CREATE TABLE IF NOT EXISTS topups (
                 topup_id TEXT PRIMARY KEY, amount INTEGER NOT NULL, currency TEXT NOT NULL,
-                scenario TEXT NOT NULL, state TEXT NOT NULL, posts INTEGER NOT NULL DEFAULT 1
+                scenario TEXT NOT NULL, state TEXT NOT NULL, posts INTEGER NOT NULL DEFAULT 1,
+                provider TEXT NOT NULL DEFAULT 'mock'
             );
         """)
+        connection.execute("BEGIN IMMEDIATE")
+        columns = connection.execute("PRAGMA table_info(topups)")
+        if not any(column["name"] == "provider" for column in columns):
+            connection.execute("ALTER TABLE topups ADD COLUMN provider TEXT NOT NULL DEFAULT 'mock'")
 
 
 def charge(payment_id, data):
@@ -76,16 +82,21 @@ def lookup(payment_id):
 
 
 def submit_topup(topup_id, data):
-    details = (data["amount"], data["currency"], data["scenario"])
+    provider = data.get("provider", DEFAULT_TOPUP_PROVIDER)
+    if not isinstance(provider, str) or provider not in TOPUP_PROVIDER_LABELS:
+        raise ValueError("unknown top-up provider")
+    details = (data["amount"], data["currency"], data["scenario"], provider)
     state = "declined" if data["scenario"] == "decline" else "succeeded"
     with closing(connect()) as connection, connection:
         connection.execute("BEGIN IMMEDIATE")
         row = connection.execute("SELECT * FROM topups WHERE topup_id=?", (topup_id,)).fetchone()
         if row is None:
-            connection.execute("INSERT INTO topups(topup_id,amount,currency,scenario,state) VALUES (?,?,?,?,?)",
-                               (topup_id, *details, state))
+            connection.execute(
+                "INSERT INTO topups(topup_id,amount,currency,scenario,provider,state) VALUES (?,?,?,?,?,?)",
+                (topup_id, *details, state),
+            )
         else:
-            if details != (row["amount"], row["currency"], row["scenario"]):
+            if details != (row["amount"], row["currency"], row["scenario"], row["provider"]):
                 return 409, {"error": "idempotency conflict"}, False
             connection.execute("UPDATE topups SET posts=posts+1 WHERE topup_id=?", (topup_id,))
         result = dict(connection.execute("SELECT * FROM topups WHERE topup_id=?", (topup_id,)).fetchone())

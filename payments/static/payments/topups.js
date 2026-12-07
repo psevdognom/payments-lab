@@ -9,6 +9,7 @@ const amountInput = byId('topup-amount');
 const requestsUrl = page.dataset.api;
 const csrf = form.elements.csrfmiddlewaretoken.value;
 const scenarios = readLabels('topup-scenarios');
+const providers = JSON.parse(byId('topup-providers').textContent);
 const brokerFaults = readLabels('topup-broker-faults');
 const states = readLabels('topup-states');
 const steps = readLabels('topup-step-kinds');
@@ -53,8 +54,8 @@ function scopedUrl(path) {
   return url;
 }
 
-function post(key, amount, currency, scenario, brokerFault = 'none') {
-  const order = {amount, currency, scenario, broker_fault: brokerFault};
+function post(key, {amount, currency, scenario, provider, broker_fault}) {
+  const order = {amount, currency, scenario, provider, broker_fault};
   if (buyerSelect) order.buyer_id = buyerSelect.value;
   return fetch(requestsUrl, {
     method: 'POST',
@@ -129,6 +130,7 @@ function journalRow(item) {
   row.insertCell().append(id);
   row.insertCell().textContent = dateTime.format(new Date(item.created));
   row.insertCell().textContent = money(item.amount, item.currency);
+  row.insertCell().textContent = providers[item.provider];
   row.insertCell().textContent = scenarioLabel(item);
   const badge = document.createElement('span');
   badge.className = 'topup-state';
@@ -177,6 +179,7 @@ function timelineStep(step) {
 function renderDetail(item) {
   byId('selected-amount').textContent = money(item.amount, item.currency);
   stateBadge(byId('selected-state'), item.state);
+  byId('selected-provider').textContent = providers[item.provider];
   byId('selected-scenario').textContent = scenarioLabel(item);
   byId('selected-id').textContent = item.id;
   byId('selected-key').textContent = item.key;
@@ -266,13 +269,15 @@ if (buyerSelect) {
 form.addEventListener('submit', async event => {
   event.preventDefault();
   if (inputs.disabled) return;
-  const {currency, scenario} = Object.fromEntries(new FormData(form));
+  const {currency, scenario, provider} = Object.fromEntries(new FormData(form));
   const {brokerFault} = form.querySelector('input[name="scenario"]:checked').dataset;
   const status = byId('topup-result');
   setPosting(true);
   status.textContent = 'Отправка заявки…';
   try {
-    const response = await post(keyInput.value, amountInput.valueAsNumber, currency, scenario, brokerFault);
+    const response = await post(keyInput.value, {
+      amount: amountInput.valueAsNumber, currency, scenario, provider, broker_fault: brokerFault,
+    });
     const item = await response.json();
     if (!response.ok) {
       status.textContent = item.detail || JSON.stringify(item);
@@ -292,13 +297,13 @@ form.addEventListener('submit', async event => {
 
 async function replayTopUp(conflict) {
   if (!selected || replayButton.disabled) return;
-  const {id, key, amount, currency, scenario, broker_fault: brokerFault} = selected;
+  const {id, key, amount} = selected;
   const changedAmount = amount < Number(amountInput.max) ? amount + 1 : amount - 1;
   const requestAmount = conflict ? changedAmount : amount;
   setPosting(true);
   replayResult.textContent = 'Отправка запроса…';
   try {
-    const response = await post(key, requestAmount, currency, scenario, brokerFault);
+    const response = await post(key, {...selected, amount: requestAmount});
     const item = await response.json();
     if (selectedId !== id) return;
     if (conflict && response.status === 409 && item.code === 'idempotency_conflict') {

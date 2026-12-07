@@ -7,9 +7,11 @@ from django.utils import timezone
 
 from infrastructure.observability import log_event
 
-from . import balances, gateway
+from . import balances
 from .models import BrokerFault, Job, TopUp, TopUpState, TopUpStep
+from .provider_codes import DEFAULT_TOPUP_PROVIDER
 from .services import Conflict
+from .topup_providers import get_topup_provider
 
 SUBMIT = "submit"
 VERIFY = "verify"
@@ -18,8 +20,10 @@ log = logging.getLogger(__name__)
 
 
 @transaction.atomic
-def create_topup(key, amount, currency, scenario, *, buyer, broker_fault=BrokerFault.NONE):
-    details = dict(amount=amount, currency=currency, scenario=scenario, broker_fault=broker_fault)
+def create_topup(key, amount, currency, scenario, *, buyer, broker_fault=BrokerFault.NONE,
+                 provider=DEFAULT_TOPUP_PROVIDER):
+    get_topup_provider(provider)
+    details = dict(amount=amount, currency=currency, scenario=scenario, broker_fault=broker_fault, provider=provider)
     topup, created = TopUp.objects.get_or_create(buyer=buyer, key=key, defaults=details)
     if any(getattr(topup, field) != value for field, value in details.items()):
         raise Conflict("Этот ключ уже использован с другими параметрами")
@@ -47,10 +51,8 @@ def execute(job):
     topup = job.topup
     if topup.broker_fault == job.kind and not _broker_stage_ready(job, topup):
         return
-    if job.kind == SUBMIT:
-        result = gateway.Result("submitted", gateway.submit_topup(topup))
-    else:
-        result = gateway.verify_topup(topup)
+    provider = get_topup_provider(topup.provider)
+    result = provider.submit(topup) if job.kind == SUBMIT else provider.verify(topup)
     finish(job.pk, job.generation, result)
 
 

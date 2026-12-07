@@ -56,6 +56,11 @@
             </div>
             <p class="muted form-help" id="amount-unit">В копейках или центах</p>
 
+            <label for="topup-provider">Тестовый провайдер</label>
+            <select id="topup-provider" name="provider">
+              {% for code, label in topup_providers.items %}<option value="{{ code }}">{{ label }}</option>{% endfor %}
+            </select>
+
             <fieldset class="topup-cases">
               <legend>{% if lab %}Вариант проверки{% else %}Сценарий Mock PSP{% endif %}</legend>
               {% for value, fault, label, help in topup_cases %}
@@ -85,6 +90,7 @@
             <span id="selected-state" class="topup-state" role="status"></span>
           </div>
           <dl class="account topup-identifiers">
+            <dt>Провайдер</dt><dd id="selected-provider"></dd>
             <dt>Сценарий</dt><dd id="selected-scenario"></dd>
             <dt>UUID</dt><dd id="selected-id" class="code"></dd>
             <dt>Ключ запроса</dt><dd id="selected-key" class="code"></dd>
@@ -110,7 +116,7 @@
       <div class="scroll">
         <table id="topup-journal" aria-labelledby="topup-journal-title" hidden>
           <thead>
-            <tr><th scope="col">Заявка</th><th scope="col">Дата</th><th scope="col">Сумма</th><th scope="col">Сценарий</th><th scope="col">Статус</th></tr>
+            <tr><th scope="col">Заявка</th><th scope="col">Дата</th><th scope="col">Сумма</th><th scope="col">Провайдер</th><th scope="col">Сценарий</th><th scope="col">Статус</th></tr>
           </thead>
           <tbody id="topup-rows"></tbody>
         </table>
@@ -120,8 +126,9 @@
 {% endblock %}
 {% block scripts %}
   {{ topup_scenarios|json_script:"topup-scenarios" }}
+  {{ topup_providers|json_script:"topup-providers" }}
   {{ topup_broker_faults|json_script:"topup-broker-faults" }}
   {{ topup_states|json_script:"topup-states" }}
   {{ topup_step_kinds|json_script:"topup-step-kinds" }}
-  <script src="{% static 'payments/topups.js' %}?v=3" defer></script>
+  <script src="{% static 'payments/topups.js' %}?v=4" defer></script>
 {% endblock %}

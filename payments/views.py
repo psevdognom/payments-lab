@@ -33,6 +33,7 @@ from .models import (
     AccountBalance, BrokerFault, CURRENCIES, Payment, Profile, Role, Scenario, State, TopUp, TopUpState, TopUpStep,
 )
 from .permissions import is_buyer, is_lab_admin
+from .provider_codes import TOPUP_PROVIDER_LABELS
 from .serializers import AdminOrder, AdminTopUpOrder, BuyerSelection, Callback, Order, PaymentView, TopUpOrder, TopUpView
 from .throttles import MerchantThrottle
 
@@ -158,6 +159,7 @@ def topup_page(request, lab=False):
         "topup_key": uuid.uuid4(),
         "topup_cases": TOPUP_CASES + TOPUP_BROKER_CASES if lab else TOPUP_CASES,
         "topup_scenarios": [(value, label) for value, _, label, _ in TOPUP_CASES],
+        "topup_providers": TOPUP_PROVIDER_LABELS,
         "topup_broker_faults": BrokerFault.choices,
         "topup_states": TopUpState.choices,
         "topup_step_kinds": TopUpStep.Kind.choices,

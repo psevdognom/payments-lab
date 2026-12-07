@@ -4,6 +4,8 @@ from django.conf import settings
 from django.db import models
 from django.utils import timezone
 
+from .provider_codes import DEFAULT_TOPUP_PROVIDER, TOPUP_PROVIDER_LABELS
+
 
 class Scenario(models.TextChoices):
     SUCCESS = "success", "Успех"
@@ -98,6 +100,7 @@ class TopUp(models.Model):
     amount = models.PositiveBigIntegerField()
     currency = models.CharField(max_length=3, choices=[(code, code) for code in CURRENCIES])
     scenario = models.CharField(max_length=16, choices=[(item.value, item.label) for item in TOPUP_SCENARIOS])
+    provider = models.CharField(max_length=8, choices=TOPUP_PROVIDER_LABELS, default=DEFAULT_TOPUP_PROVIDER)
     broker_fault = models.CharField(max_length=8, choices=BrokerFault.choices, default=BrokerFault.NONE)
     state = models.CharField(max_length=16, choices=TopUpState.choices, default=TopUpState.PENDING)
     reason = models.CharField(max_length=120, default="Заявка принята")

@@ -7,6 +7,8 @@ from django.conf import settings
 
 from infrastructure.observability import log_event
 
+from .provider_codes import DEFAULT_TOPUP_PROVIDER
+
 log = logging.getLogger(__name__)
 
 
@@ -60,14 +62,16 @@ def contact(payment, action):
         return Result("unknown", "Ошибка связи или формата PSP")
 
 
-def submit_topup(topup):
+def submit_topup(topup, *, provider):
     endpoint = f"{settings.PSP_URL}/topups/{topup.pk}"
     started = monotonic()
-    fields = {"topup_id": str(topup.pk), "action": "submit"}
+    fields = {"topup_id": str(topup.pk), "action": "submit", "provider": provider}
     try:
         response = requests.post(
             endpoint,
-            json={"amount": topup.amount, "currency": topup.currency, "scenario": topup.scenario},
+            json={
+                "amount": topup.amount, "currency": topup.currency, "scenario": topup.scenario, "provider": provider,
+            },
             headers={"Idempotency-Key": str(topup.pk)}, timeout=(1, 1.5), allow_redirects=False,
         )
         _log_request(started, status_code=response.status_code, **fields)
@@ -80,10 +84,10 @@ def submit_topup(topup):
         return "Ошибка отправки в PSP"
 
 
-def verify_topup(topup):
+def verify_topup(topup, *, provider):
     endpoint = f"{settings.PSP_URL}/topups/{topup.pk}"
     started = monotonic()
-    fields = {"topup_id": str(topup.pk), "action": "verify"}
+    fields = {"topup_id": str(topup.pk), "action": "verify", "provider": provider}
     try:
         response = requests.get(endpoint, timeout=(1, 1.5), allow_redirects=False)
         _log_request(started, status_code=response.status_code, **fields)
@@ -104,6 +108,7 @@ def verify_topup(topup):
         or type(data.get("amount")) is not int
         or data["amount"] != topup.amount
         or data.get("currency") != topup.currency
+        or data.get("provider", DEFAULT_TOPUP_PROVIDER) != provider
         or data.get("state") not in ("succeeded", "declined")
     ):
         log_event(log, logging.WARNING, "psp_unexpected_response", "Unexpected top-up response from PSP", **fields)

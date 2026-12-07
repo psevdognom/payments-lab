@@ -1,6 +1,7 @@
 import tempfile
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from threading import Barrier, Thread
@@ -8,8 +9,9 @@ from unittest.mock import Mock, patch
 
 import requests
 from django.contrib.auth import get_user_model
-from django.db import connections
-from django.test import TransactionTestCase
+from django.db import connection, connections
+from django.db.migrations.executor import MigrationExecutor
+from django.test import SimpleTestCase, TransactionTestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -37,6 +39,7 @@ class TopUpAPI(PaymentFixtures):
         created = self.post()
         self.assertEqual(created.status_code, 201)
         self.assertEqual(created.data["state"], TopUpState.PENDING)
+        self.assertEqual(created.data["provider"], "mock")
         again = self.post()
         self.assertEqual((again.status_code, again.data["id"]), (200, created.data["id"]))
         self.assertEqual(self.api.get(URL).data, [created.data])
@@ -63,6 +66,22 @@ class TopUpAPI(PaymentFixtures):
         self.assertNotEqual(other_topup.data["id"], created.data["id"])
         self.assertEqual(Job.objects.filter(topup__isnull=False).count(), 2)
         self.assertEqual(amounts(self.buyer), (25000, 0))
+
+    def test_provider_is_stored_listed_and_part_of_idempotency(self):
+        self.details["provider"] = "wise"
+        created = self.post()
+        self.assertEqual((created.status_code, created.data["provider"]), (201, "wise"))
+        topup_id = created.data["id"]
+        self.assertEqual(self.api.get(URL).data, [created.data])
+        self.assertEqual(self.api.get(f"{URL}{topup_id}/").data["provider"], "wise")
+        again = self.post()
+        self.assertEqual((again.status_code, again.data["id"]), (200, topup_id))
+
+        self.details["provider"] = "paypal"
+        conflict = self.post()
+        self.assertEqual((conflict.status_code, conflict.data["code"]), (409, "idempotency_conflict"))
+        self.assertEqual(TopUp.objects.get(pk=topup_id).provider, "wise")
+        self.assertEqual(Job.objects.filter(topup_id=topup_id).count(), 1)
 
     def test_requires_buyer_session_and_csrf(self):
         csrf_client = APIClient(enforce_csrf_checks=True)
@@ -116,7 +135,8 @@ class TopUpAPI(PaymentFixtures):
                 self.assertEqual(self.api.get(URL, selection).status_code, 400)
                 self.assertEqual(self.api.get(initial_detail, selection).status_code, 400)
 
-        self.details = {"amount": 100, "currency": "RUB", "buyer_id": other.pk, "broker_fault": "verify"}
+        self.details = {"amount": 100, "currency": "RUB", "buyer_id": other.pk, "broker_fault": "verify",
+                        "provider": "skrill"}
         created = self.post(key="admin-topup")
         self.assertEqual(created.status_code, 201)
         topup_id = created.data["id"]
@@ -125,6 +145,7 @@ class TopUpAPI(PaymentFixtures):
         self.assertEqual(self.api.get(initial_detail, {"buyer_id": other.pk}).status_code, 404)
         selected_detail = self.api.get(f"{URL}{topup_id}/", {"buyer_id": other.pk})
         self.assertEqual(selected_detail.data["key"], "admin-topup")
+        self.assertEqual(selected_detail.data["provider"], "skrill")
         self.assertEqual(self.post(key="admin-topup").status_code, 200)
         self.details["amount"] += 1
         self.assertEqual(self.post(key="admin-topup").status_code, 409)
@@ -139,7 +160,8 @@ class TopUpAPI(PaymentFixtures):
     def test_invalid_input_creates_no_operation(self):
         self.assertEqual(self.post("").status_code, 400)
         self.assertEqual(self.post("key with spaces").status_code, 400)
-        for field, value in (("amount", 0), ("amount", 10**12 + 1), ("currency", "ZZZ"), ("scenario", "duplicate")):
+        for field, value in (("amount", 0), ("amount", 10**12 + 1), ("currency", "ZZZ"), ("scenario", "duplicate"),
+                             ("provider", "unsupported")):
             original = self.details
             self.details = {**original, field: value}
             self.assertEqual(self.post().status_code, 400)
@@ -160,6 +182,10 @@ class TopUpAPI(PaymentFixtures):
         lab = self.api.get("/topups/lab/")
         self.assertContains(lab, 'data-broker-fault="submit"')
         self.assertContains(lab, 'data-broker-fault="verify"')
+        for response in (page, lab):
+            self.assertContains(response, 'name="provider"')
+            for code in ("mock", "skrill", "wise", "paypal", "crypto"):
+                self.assertContains(response, f'<option value="{code}">', count=1)
         self.api.force_login(self.merchant.user)
         self.assertNotContains(self.api.get("/"), 'href="/topups/"')
 
@@ -201,17 +227,25 @@ class TopUpWorker(PaymentFixtures):
     def setUp(self):
         self.enterContext(self.settings(PSP_URL=self.psp_url))
 
-    def create(self, scenario="success", key="topup", currency="RUB"):
-        return topups.create_topup(key, 100, currency, scenario, buyer=self.buyer)[0]
+    def create(self, scenario="success", key="topup", currency="RUB", provider="mock"):
+        return topups.create_topup(key, 100, currency, scenario, buyer=self.buyer, provider=provider)[0]
 
     def test_success_decline_and_lost_response_through_http(self):
+        self.check_scenarios("mock")
+
+    def test_named_providers_run_all_scenarios_through_http(self):
+        for provider in ("skrill", "wise", "paypal", "crypto"):
+            with self.subTest(provider=provider):
+                self.check_scenarios(provider)
+
+    def check_scenarios(self, provider):
         for scenario, currency, expected in (
             ("success", "USD", TopUpState.SUCCEEDED),
             ("decline", "RUB", TopUpState.DECLINED),
             ("timeout", "RUB", TopUpState.SUCCEEDED),
         ):
             with self.subTest(scenario=scenario):
-                topup = self.create(scenario, scenario, currency)
+                topup = self.create(scenario, f"{provider}-{scenario}", currency, provider)
                 before = amounts(self.buyer, currency)
                 consume.run(topup.job.pk)
                 topup.refresh_from_db()
@@ -221,6 +255,7 @@ class TopUpWorker(PaymentFixtures):
                     self.assertIn("Таймаут", topup.reason)
                 psp_record = requests.get(f"{self.psp_url}/topups/{topup.pk}", timeout=2).json()
                 self.assertEqual((psp_record["state"], psp_record["posts"]), (expected, 1))
+                self.assertEqual(psp_record["provider"], provider)
 
                 consume.run(topup.job.pk)
                 consume.run(topup.job.pk)
@@ -330,8 +365,46 @@ class TopUpWorker(PaymentFixtures):
         self.assertEqual(requests.post(url, json=details, headers=headers, timeout=2).status_code, 200)
         changed = requests.post(url, json={**details, "amount": 200}, headers=headers, timeout=2)
         self.assertEqual(changed.status_code, 409)
+        for provider, expected in (("wise", 409), ("unsupported", 400)):
+            response = requests.post(url, json={**details, "provider": provider}, headers=headers, timeout=2)
+            self.assertEqual(response.status_code, expected)
         record = requests.get(url, timeout=2).json()
-        self.assertEqual((record["amount"], record["posts"]), (100, 1))
+        self.assertEqual((record["amount"], record["posts"], record["provider"]), (100, 1, "mock"))
+
+    def test_named_provider_requires_matching_confirmation(self):
+        topup = self.create(provider="wise")
+        job_id = topup.job.pk
+        consume.run(job_id)
+        confirmation = {"topup_id": str(topup.pk), "amount": 100, "currency": "RUB", "state": "succeeded"}
+        for provider_fields in ({}, {"provider": "paypal"}):
+            response = Mock(status_code=200)
+            response.json.return_value = {**confirmation, **provider_fields}
+            Job.objects.filter(pk=job_id).update(due=timezone.now())
+            with patch("payments.gateway.requests.get", return_value=response):
+                consume.run(job_id)
+            topup.refresh_from_db()
+            self.assertEqual(topup.state, TopUpState.CHECKING)
+            self.assertEqual(amounts(self.buyer), (25000, 0))
+
+        Job.objects.filter(pk=job_id).update(due=timezone.now())
+        consume.run(job_id)
+        topup.refresh_from_db()
+        self.assertEqual(topup.state, TopUpState.SUCCEEDED)
+        self.assertEqual(amounts(self.buyer), (25100, 0))
+
+    def test_generic_provider_accepts_legacy_confirmation(self):
+        topup = self.create()
+        job_id = topup.job.pk
+        consume.run(job_id)
+        response = Mock(status_code=200)
+        response.json.return_value = {
+            "topup_id": str(topup.pk), "amount": 100, "currency": "RUB", "state": "succeeded",
+        }
+        with patch("payments.gateway.requests.get", return_value=response):
+            consume.run(job_id)
+        topup.refresh_from_db()
+        self.assertEqual(topup.state, TopUpState.SUCCEEDED)
+        self.assertEqual(amounts(self.buyer), (25100, 0))
 
     def test_missing_retry_then_unavailable_and_mismatched_confirmation(self):
         topup = self.create()
@@ -375,6 +448,49 @@ class TopUpWorker(PaymentFixtures):
         Job.objects.filter(topup=topup).update(due=timezone.now())
         consume.run(topup.job.pk)
         self.assertEqual(amounts(self.buyer), (1100, 0))
+
+
+class ProviderMigrationTests(TransactionTestCase):
+    def test_existing_topup_defaults_to_mock_and_keeps_its_job(self):
+        previous = [("payments", "0006_topup_broker_fault")]
+        executor = MigrationExecutor(connection)
+        latest = executor.loader.graph.leaf_nodes()
+        self.addCleanup(lambda: MigrationExecutor(connection).migrate(latest))
+        executor.migrate(previous)
+        old_apps = executor.loader.project_state(previous).apps
+        buyer = account("legacy-topup-buyer", Role.BUYER)
+        old_topup = old_apps.get_model("payments", "TopUp").objects.create(
+            buyer_id=buyer.pk, key="legacy", amount=100, currency="RUB", scenario="success", state="checking",
+        )
+        old_job = old_apps.get_model("payments", "Job").objects.create(topup_id=old_topup.pk, kind="verify")
+
+        MigrationExecutor(connection).migrate(latest)
+
+        topup, created = topups.create_topup("legacy", 100, "RUB", "success", buyer=buyer)
+        self.assertFalse(created)
+        self.assertEqual((topup.pk, topup.provider, topup.state), (old_topup.pk, "mock", "checking"))
+        self.assertEqual(topup.job.pk, old_job.pk)
+
+
+class ProviderLedgerTests(SimpleTestCase):
+    def test_legacy_ledger_keeps_existing_topups_and_replays(self):
+        topup_id = str(uuid.uuid4())
+        with tempfile.TemporaryDirectory() as directory, patch.object(server, "LEDGER", str(Path(directory) / "ledger")):
+            with closing(server.connect()) as ledger, ledger:
+                ledger.execute("""
+                    CREATE TABLE topups (
+                        topup_id TEXT PRIMARY KEY, amount INTEGER NOT NULL, currency TEXT NOT NULL,
+                        scenario TEXT NOT NULL, state TEXT NOT NULL, posts INTEGER NOT NULL DEFAULT 1
+                    )
+                """)
+                ledger.execute("INSERT INTO topups VALUES (?, 100, 'RUB', 'success', 'succeeded', 2)", (topup_id,))
+
+            server.initialize()
+            server.initialize()
+            status, record = server.lookup_topup(topup_id)
+            self.assertEqual((status, record["state"], record["posts"], record["provider"]), (200, "succeeded", 2, "mock"))
+            status, record, _ = server.submit_topup(topup_id, {"amount": 100, "currency": "RUB", "scenario": "success"})
+            self.assertEqual((status, record["posts"], record["provider"]), (200, 3, "mock"))
 
 
 class ConcurrentTopUp(TransactionTestCase):
