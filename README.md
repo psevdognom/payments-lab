@@ -4,7 +4,7 @@
 
 ## Запуск
 
-Понадобится Docker с плагином Compose v2 и доступ к реестру образов и PyPI при первой сборке. Распакуйте архив и выполните команды из каталога с `compose.yaml`.
+Понадобится Docker с плагином Compose v2 и доступ к реестрам образов, PyPI и npm при первой сборке. Распакуйте архив и выполните команды из каталога с `compose.yaml`.
 
 ```sh
 docker compose build web
@@ -277,11 +277,12 @@ Filebeat читает JSON из stdout контейнеров стенда и п
 Docker собирает интерфейс Vue при сборке образа `web`. При запуске Django вне Docker соберите интерфейс из корня репозитория с Node.js 22.12 или новее.
 
 ```sh
-npm --prefix frontend ci
-npm --prefix frontend run build
+cd frontend
+npm ci
+npm run build
 ```
 
-Для пересборки при изменениях запустите `npm --prefix frontend run build -- --watch`. Открывайте адрес Django, где браузер получает и интерфейс, и API.
+Для пересборки при изменениях запустите `npm run build -- --watch` в каталоге `frontend`. Открывайте адрес Django, где браузер получает и интерфейс, и API.
 
 ```sh
 docker compose exec -T redis redis-cli PING

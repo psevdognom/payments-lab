@@ -11,8 +11,8 @@ const account = computed(() => session.value?.account)
 const administrator = computed(() => session.value?.administrator)
 const signedIn = computed(() => session.value?.authenticated)
 
-watch(signedIn, value => {
-  if (value === false && !route.meta.public && !loggingOut.value) {
+watch(signedIn, (value, previous) => {
+  if (previous === true && value === false && !route.meta.public && !loggingOut.value) {
     void router.replace({ name: 'login', query: { next: route.fullPath } })
   }
 })
