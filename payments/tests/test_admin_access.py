@@ -42,12 +42,11 @@ class AdministratorAccess(PaymentFixtures):
         return self.api.post("/api/payments/", payload, format="json", HTTP_IDEMPOTENCY_KEY="admin-order")
 
     def test_admin_form_lists_active_buyers(self):
-        panel = self.api.get("/")
-        self.assertContains(panel, "Новый тестовый платёж")
-        self.assertContains(panel, 'id="buyer"')
-        self.assertEqual(set(panel.context["buyers"]), {self.buyer, self.unfunded_buyer})
+        panel = self.api.get("/api/panel/").data
+        self.assertTrue(panel["can_create"])
+        self.assertEqual({item["id"] for item in panel["buyers"]}, {self.buyer.pk, self.unfunded_buyer.pk})
         self.api.force_login(self.buyer.user)
-        self.assertNotContains(self.api.get("/"), 'id="buyer"')
+        self.assertEqual(self.api.get("/api/panel/").data["buyers"], [])
 
     def test_admin_creation_and_buyer_replay_share_payment_and_reservation(self):
         created = self.submit(self.payload)
@@ -104,11 +103,11 @@ class AdministratorAccess(PaymentFixtures):
         api = APIClient()
         api.force_login(self.admin)
         self.assertEqual(len(api.get("/api/payments/").data), 100)
-        html = api.get("/", {"page": 2})
-        self.assertContains(html, "Общий журнал")
-        self.assertContains(html, "Страница 2 из 2")
-        self.assertContains(html, str(self.legacy.pk))
-        self.assertEqual(html.context["total"], 103)
+        self.assertEqual(api.get("/", {"page": 2}).status_code, 200)
+        panel = api.get("/api/panel/", {"page": 2}).data
+        self.assertEqual(panel["page"], {"number": 2, "pages": 2})
+        self.assertEqual(panel["total"], 103)
+        self.assertEqual(api.get("/api/panel/", {"page": 3}).status_code, 404)
         page = api.get("/api/payments/", {"page": 2}).data
         self.assertEqual([row["id"] for row in page], [str(payment.pk) for payment in (self.legacy, self.second, self.first)])
         self.assertIsNone(page[0]["buyer"])
@@ -116,33 +115,39 @@ class AdministratorAccess(PaymentFixtures):
 
     def test_statistics_cover_all_profiles_and_filter_by_scope(self):
         self.client.force_login(self.admin)
-        global_report = self.client.get("/statistics/")
-        self.assertEqual(global_report.context["total"], 3)
-        self.assertEqual(dict(global_report.context["amounts"]), {"RUB": 125, "USD": 0, "EUR": 5})
+        global_report = self.client.get("/api/statistics/").json()
+        self.assertEqual(global_report["total"], 3)
+        self.assertEqual(global_report["amounts"], {"RUB": "125.00", "USD": "0.00", "EUR": "5.00"})
         for profile, total in [(self.buyer, 2), (self.merchant, 1), (self.second_merchant, 1), (self.archive, 1)]:
-            report = self.client.get("/statistics/", {"profile": profile.pk})
-            self.assertEqual(report.context["total"], total)
-            self.assertEqual(report.context["selected_profile"], profile)
-        self.assertEqual(self.client.get("/statistics/", {"profile": "invalid"}).status_code, 400)
+            report = self.client.get("/api/statistics/", {"profile": profile.pk}).json()
+            self.assertEqual(report["total"], total)
+            self.assertEqual(report["selected_profile"]["id"], profile.pk)
+        self.assertEqual(self.client.get("/api/statistics/", {"profile": "invalid"}).status_code, 400)
         self.client.force_login(self.buyer.user)
         self.assertEqual(self.client.get("/statistics/", {"profile": self.archive.pk}).status_code, 403)
+        self.assertEqual(self.client.get("/api/statistics/", {"profile": self.archive.pk}).status_code, 403)
 
     @patch("payments.diagnostics.audit_client")
     @patch("payments.diagnostics.requests.get")
     def test_direct_access_obeys_roles_and_admin_payments_are_read_only(self, psp_get, mongo_client):
         url = reverse("payment_diagnostics", args=[self.legacy.pk])
+        diagnostics_api = reverse("diagnostics_api", args=[self.legacy.pk])
         detail = f"/api/payments/{self.legacy.pk}/"
         admin_list = reverse("admin:payments_payment_changelist")
         api = APIClient()
         self.assertEqual(api.get(url).status_code, 302)
+        self.assertEqual(api.get(diagnostics_api).status_code, 403)
         for user in (self.buyer.user, self.merchant.user, self.staff):
             api.force_login(user)
             self.assertEqual(api.get(url).status_code, 403)
+            self.assertEqual(api.get(diagnostics_api).status_code, 403)
             self.assertEqual(api.get(detail).status_code, 403 if user == self.staff else 404)
             self.assertEqual(api.get(admin_list).status_code, 403 if user == self.staff else 302)
         psp_get.assert_not_called()
         mongo_client.assert_not_called()
         api.force_login(self.admin)
+        self.assertEqual(api.get(url).status_code, 200)
+        self.assertEqual(api.get(reverse("diagnostics_api", args=[uuid.uuid4()])).status_code, 404)
         self.assertEqual(api.get(detail).data["diagnostics_url"], url)
         self.assertEqual(api.post(detail + "reconcile/").status_code, 403)
         self.assertEqual(api.get(reverse("admin:payments_payment_add")).status_code, 403)
@@ -173,12 +178,13 @@ class AdministratorAccess(PaymentFixtures):
         find.return_value.sort.return_value = [{"_id": entry.pk, "state": entry.state, "reason": entry.reason,
                                                 "created": entry.created}]
         self.client.force_login(self.admin)
-        response = self.client.get(reverse("payment_diagnostics", args=[self.first.pk]))
-        self.assertContains(response, "Платёж подтверждён", count=2)
-        self.assertContains(response, str(receipt.pk))
-        self.assertEqual(response.context["psp"]["debits"], 1)
-        self.assertEqual(response.context["audit"][0]["entry_id"], entry.pk)
-        self.assertEqual(list(response.context["jobs"]), [job])
+        report = self.client.get(reverse("diagnostics_api", args=[self.first.pk])).json()
+        self.assertEqual(report["entries"][0]["reason"], "Платёж подтверждён")
+        self.assertEqual(report["audit"][0]["reason"], "Платёж подтверждён")
+        self.assertEqual(report["receipts"][0]["event_id"], str(receipt.event_id))
+        self.assertEqual(report["psp"]["debits"], 1)
+        self.assertEqual(report["audit"][0]["entry_id"], entry.pk)
+        self.assertEqual([row["id"] for row in report["jobs"]], [job.pk])
         self.assertTrue(psp_get.call_args.args[0].endswith(f"/charges/{self.first.pk}"))
         self.assertEqual(find.call_args.args[0], {"payment_id": str(self.first.pk)})
 
@@ -187,17 +193,15 @@ class AdministratorAccess(PaymentFixtures):
     def test_missing_and_unavailable_sources_preserve_local_history(self, psp_get, mongo_client):
         self.legacy.entries.create(state=State.SUCCEEDED, reason="Архивная история")
         self.client.force_login(self.admin)
-        url = reverse("payment_diagnostics", args=[self.legacy.pk])
+        url = reverse("diagnostics_api", args=[self.legacy.pk])
         psp_get.return_value.status_code = 404
         mongo_client.side_effect = ServerSelectionTimeoutError()
-        response = self.client.get(url)
-        self.assertContains(response, "Архивная история")
-        self.assertContains(response, "Mock PSP не нашёл")
-        self.assertContains(response, "Аудит MongoDB недоступен")
+        report = self.client.get(url).json()
+        self.assertEqual(report["entries"][0]["reason"], "Архивная история")
+        self.assertEqual((report["psp_status"], report["audit_status"]), ("missing", "unavailable"))
         psp_get.side_effect = requests.Timeout()
         mongo_client.side_effect = None
         mongo_client.return_value.payments.audit.find.return_value.sort.return_value = []
-        response = self.client.get(url)
-        self.assertContains(response, "Архивная история")
-        self.assertContains(response, "Реестр Mock PSP недоступен")
-        self.assertContains(response, "В MongoDB пока нет записей")
+        report = self.client.get(url).json()
+        self.assertEqual(report["entries"][0]["reason"], "Архивная история")
+        self.assertEqual((report["psp_status"], report["audit_status"]), ("unavailable", "missing"))

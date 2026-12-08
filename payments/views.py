@@ -1,25 +1,27 @@
 import hashlib
 import hmac
+import json
 import logging
 import re
 import time
-import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
 
 from django.conf import settings
 from django.contrib.postgres.expressions import ArraySubquery
 from django.contrib.auth.decorators import login_required
+from django.contrib.auth.views import LoginView, LogoutView
 from django.core.cache import cache
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import InvalidPage, Paginator
 from django.db.models import Count, OuterRef, Sum
 from django.db.models.functions import JSONObject
-from django.http import Http404, JsonResponse
-from django.shortcuts import get_object_or_404, redirect, render
+from django.http import FileResponse, Http404, JsonResponse
+from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import never_cache
+from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_http_methods
 from redis.exceptions import RedisError
 from rest_framework.permissions import BasePermission
@@ -121,54 +123,91 @@ def recent_count(account, rows):
     return total
 
 
+def spa_shell():
+    try:
+        index = (settings.SPA_BUILD_DIR / "index.html").open("rb")
+    except FileNotFoundError:
+        return JsonResponse({"detail": "Соберите интерфейс командой npm --prefix frontend run build."}, status=503)
+    return FileResponse(index, content_type="text/html; charset=utf-8")
+
+
+class SPALoginView(LoginView):
+    @method_decorator(ensure_csrf_cookie)
+    def get(self, request, *args, **kwargs):
+        return spa_shell()
+
+    def post(self, request, *args, **kwargs):
+        if request.content_type != "application/json":
+            return super().post(request, *args, **kwargs)
+        try:
+            data = json.loads(request.body)
+        except ValueError:
+            data = None
+        if not isinstance(data, dict) or any(not isinstance(data.get(field), str) for field in ("username", "password")):
+            return JsonResponse({"detail": "Введите имя пользователя и пароль."}, status=400)
+        form = self.get_form_class()(request, data=data)
+        return self.form_valid(form) if form.is_valid() else self.form_invalid(form)
+
+    def form_valid(self, form):
+        response = super().form_valid(form)
+        if self.request.content_type == "application/json":
+            return JsonResponse({"redirect": response.url})
+        return response
+
+    def form_invalid(self, form):
+        return JsonResponse({"errors": form.errors}, status=400)
+
+
+class SPALogoutView(LogoutView):
+    def post(self, request, *args, **kwargs):
+        response = super().post(request, *args, **kwargs)
+        if request.content_type == "application/json":
+            return JsonResponse({"redirect": response.url})
+        return response
+
+
+def account_data(account):
+    return {"id": account.pk, "display_name": account.display_name, "role": account.role,
+            "role_label": account.get_role_display(), "username": account.user.get_username()}
+
+
+@never_cache
+@ensure_csrf_cookie
+@require_GET
+def session_status(request):
+    user = request.user
+    account = getattr(user, "profile", None)
+    return JsonResponse({
+        "authenticated": user.is_authenticated,
+        "username": user.get_username() if user.is_authenticated else None,
+        "administrator": is_lab_admin(user),
+        "account": account_data(account) if account is not None else None,
+    })
+
+
 @never_cache
 @login_required
 @require_GET
 def panel(request):
-    administrator = is_lab_admin(request.user)
-    account = None if administrator else get_object_or_404(Profile, user=request.user)
-    can_create = administrator or account.role == Role.BUYER
-    active_profiles = Profile.objects.filter(user__is_active=True).order_by("display_name", "pk")
-    buyers = active_profiles.filter(role=Role.BUYER).select_related("user") if administrator else ()
-    merchants = active_profiles.filter(role=Role.MERCHANT) if can_create else ()
-    rows = visible_payments(request.user)
-    page = payment_page(ordered_payments(rows), request.GET.get("page", 1)) if administrator else None
-    return render(request, "payments/panel.html", {
-        "account": account, "administrator": administrator, "page": page,
-        "rows": page.object_list if administrator else ordered_payments(rows)[:PAYMENTS_PAGE_SIZE],
-        "total": page.paginator.count if administrator else recent_count(account, rows),
-        "scenarios": Scenario.choices, "states": State.choices,
-        "currencies": CURRENCIES, "key": uuid.uuid4(),
-        "can_create": can_create, "buyers": buyers, "merchants": merchants,
-        "has_order_options": bool(merchants) and (not administrator or bool(buyers)),
-    })
+    if not is_lab_admin(request.user) and not hasattr(request.user, "profile"):
+        raise Http404
+    return spa_shell()
 
 
 @never_cache
 @login_required
 @require_GET
 def topup_page(request, lab=False):
-    administrator = lab and is_lab_admin(request.user)
-    if not administrator and not is_buyer(request.user):
+    if not (lab and is_lab_admin(request.user)) and not is_buyer(request.user):
         raise PermissionDenied
-    buyers = (Profile.objects.filter(role=Role.BUYER, user__is_active=True)
-              .select_related("user").order_by("display_name", "pk")) if administrator else ()
-    return render(request, "payments/topups.html", {
-        "account": None if administrator else request.user.profile,
-        "administrator": administrator,
-        "buyers": buyers,
-        "currencies": CURRENCIES,
-        "lab": lab,
-        "topup_key": uuid.uuid4(),
-        "topup_cases": TOPUP_CASES + TOPUP_BROKER_CASES if lab else TOPUP_CASES,
-        "topup_scenarios": [(value, label) for value, _, label, _ in TOPUP_CASES],
-        "topup_providers": TOPUP_PROVIDER_LABELS,
-        "crypto_networks": crypto.NETWORKS_BY_ASSET,
-        "crypto_network_labels": crypto.NETWORK_LABELS,
-        "topup_broker_faults": BrokerFault.choices,
-        "topup_states": TopUpState.choices,
-        "topup_step_kinds": TopUpStep.Kind.choices,
-    })
+    return spa_shell()
+
+
+def save_profile(form):
+    account = form.instance
+    account.display_name = form.cleaned_data["display_name"]
+    account.save(update_fields=["display_name"])
+    return account
 
 
 @never_cache
@@ -176,52 +215,30 @@ def topup_page(request, lab=False):
 @require_http_methods(["GET", "POST"])
 def profile(request):
     account = get_object_or_404(Profile, user=request.user)
-    form = ProfileForm(request.POST if request.method == "POST" else None, instance=account)
-    if request.method == "POST" and form.is_valid():
-        account.display_name = form.cleaned_data["display_name"]
-        account.save(update_fields=["display_name"])
-        request.session["profile_saved"] = True
+    if request.method == "POST":
+        form = ProfileForm(request.POST, instance=account)
+        if not form.is_valid():
+            return JsonResponse({"errors": form.errors}, status=400)
+        save_profile(form)
         return redirect("profile")
-    return render(request, "payments/profile.html", {
-        "account": account, "form": form, "saved": request.session.pop("profile_saved", False),
-    })
+    return spa_shell()
 
 
 def breakdown(rows, field, choices):
     counts = {row[field]: row["count"] for row in rows.order_by().values(field).annotate(count=Count("pk"))}
-    return [(label, counts.get(value, 0)) for value, label in choices]
+    return [{"value": value, "label": label, "count": counts.get(value, 0)} for value, label in choices]
 
 
 @never_cache
 @login_required
 @require_GET
 def statistics(request):
-    administrator = is_lab_admin(request.user)
-    account = None if administrator else get_object_or_404(Profile, user=request.user)
-    if not administrator and "profile" in request.GET:
-        raise PermissionDenied
-    filters = StatisticsFilter(request.GET) if administrator else None
-    context = {"account": account, "administrator": administrator, "filters": filters}
-    if administrator and not filters.is_valid():
-        return render(request, "payments/statistics.html", context, status=400)
-    selected_profile = filters.cleaned_data["profile"] if administrator else account
-    rows = payments_for_profile(selected_profile) if selected_profile is not None else Payment.objects.all()
-    states = breakdown(rows, "state", State.choices)
-    state_counts = dict(states)
-    succeeded = state_counts[State.SUCCEEDED.label]
-    declined = state_counts[State.DECLINED.label]
-    finalized = succeeded + declined
-    amounts = {
-        row["currency"]: row["amount"]
-        for row in rows.filter(state=State.SUCCEEDED).order_by().values("currency").annotate(amount=Sum("amount"))
-    }
-    return render(request, "payments/statistics.html", {
-        **context, "selected_profile": selected_profile,
-        "total": sum(state_counts.values()), "succeeded": succeeded, "declined": declined,
-        "success_rate": Decimal(succeeded) * 100 / finalized if finalized else None,
-        "states": states, "scenarios": breakdown(rows, "scenario", Scenario.choices),
-        "amounts": [(currency, Decimal(amounts.get(currency, 0)).scaleb(-2)) for currency in CURRENCIES],
-    })
+    if not is_lab_admin(request.user):
+        if not hasattr(request.user, "profile"):
+            raise Http404
+        if "profile" in request.GET:
+            raise PermissionDenied
+    return spa_shell()
 
 
 @never_cache
@@ -230,15 +247,125 @@ def statistics(request):
 def payment_diagnostics(request, payment_id):
     if not is_lab_admin(request.user):
         raise PermissionDenied
-    payment = get_object_or_404(Payment.objects.select_related("buyer__user", "merchant__user"), pk=payment_id)
-    psp_status, psp = diagnostics.psp_record(payment.pk)
-    audit_status, audit = diagnostics.audit_records(payment.pk)
-    return render(request, "payments/diagnostics.html", {
-        "administrator": True, "payment": payment,
-        "entries": payment.entries.order_by("pk"), "receipts": payment.receipt_set.order_by("created", "pk"),
-        "jobs": payment.job_set.order_by("pk"), "psp_status": psp_status, "psp": psp,
-        "audit_status": audit_status, "audit": audit,
-    })
+    return spa_shell()
+
+
+def active_accounts(role):
+    return Profile.objects.filter(role=role, user__is_active=True).select_related("user").order_by("display_name", "pk")
+
+
+class SPAAPIView(APIView):
+    permission_classes = [HasPaymentAccess]
+
+    @method_decorator(never_cache)
+    def dispatch(self, request, *args, **kwargs):
+        return super().dispatch(request, *args, **kwargs)
+
+
+class ProfileAPIView(SPAAPIView):
+    def get(self, request):
+        return Response(account_data(get_object_or_404(Profile, user=request.user)))
+
+    def post(self, request):
+        account = get_object_or_404(Profile, user=request.user)
+        if not isinstance(request.data, dict):
+            return Response({"detail": "Укажите отображаемое имя."}, status=400)
+        form = ProfileForm(request.data, instance=account)
+        if not form.is_valid():
+            return Response({"errors": form.errors}, status=400)
+        return Response(account_data(save_profile(form)))
+
+
+class PanelAPIView(SPAAPIView):
+    def get(self, request):
+        administrator = is_lab_admin(request.user)
+        can_create = administrator or is_buyer(request.user)
+        rows = visible_payments(request.user)
+        page = payment_page(ordered_payments(rows), request.query_params.get("page", 1)) if administrator else None
+        return Response({
+            "total": page.paginator.count if page else recent_count(request.user.profile, rows),
+            "page": {"number": page.number, "pages": page.paginator.num_pages} if page else None,
+            "scenarios": dict(Scenario.choices),
+            "states": dict(State.choices),
+            "currencies": CURRENCIES,
+            "can_create": can_create,
+            "buyers": [account_data(item) for item in active_accounts(Role.BUYER)] if administrator else [],
+            "merchants": [{"id": item.pk, "display_name": item.display_name}
+                          for item in active_accounts(Role.MERCHANT)] if can_create else [],
+        })
+
+
+class TopUpOptionsAPIView(SPAAPIView):
+    permission_classes = [HasTopUpAccess]
+
+    def get(self, request):
+        lab = request.query_params.get("lab") == "1"
+        administrator = is_lab_admin(request.user)
+        if administrator and not lab:
+            raise PermissionDenied
+        return Response({
+            "buyers": [account_data(item) for item in active_accounts(Role.BUYER)] if administrator else [],
+            "currencies": CURRENCIES,
+            "cases": [{"scenario": scenario, "fault": fault, "label": label, "help": help_text}
+                      for scenario, fault, label, help_text in TOPUP_CASES + (TOPUP_BROKER_CASES if lab else ())],
+            "scenarios": {value: label for value, _, label, _ in TOPUP_CASES},
+            "providers": TOPUP_PROVIDER_LABELS,
+            "crypto_networks": crypto.NETWORKS_BY_ASSET,
+            "crypto_network_labels": crypto.NETWORK_LABELS,
+            "broker_faults": dict(BrokerFault.choices),
+            "states": dict(TopUpState.choices),
+            "steps": dict(TopUpStep.Kind.choices),
+        })
+
+
+class StatisticsAPIView(SPAAPIView):
+    def get(self, request):
+        administrator = is_lab_admin(request.user)
+        if not administrator and "profile" in request.query_params:
+            raise PermissionDenied
+        profiles = []
+        if administrator:
+            filters = StatisticsFilter(request.query_params)
+            field = filters.fields["profile"]
+            profiles = [{"id": item.pk, "label": field.label_from_instance(item)} for item in field.queryset]
+            if not filters.is_valid():
+                return Response({"errors": filters.errors, "profiles": profiles}, status=400)
+            selected = filters.cleaned_data["profile"]
+        else:
+            selected = request.user.profile
+        rows = payments_for_profile(selected) if selected is not None else Payment.objects.all()
+        states = breakdown(rows, "state", State.choices)
+        counts = {row["value"]: row["count"] for row in states}
+        succeeded, declined = counts[State.SUCCEEDED], counts[State.DECLINED]
+        finalized = succeeded + declined
+        amounts = {
+            row["currency"]: row["amount"]
+            for row in rows.filter(state=State.SUCCEEDED).order_by().values("currency").annotate(amount=Sum("amount"))
+        }
+        return Response({
+            "profiles": profiles, "selected_profile": account_data(selected) if selected else None,
+            "total": sum(counts.values()), "succeeded": succeeded, "declined": declined,
+            "success_rate": str(Decimal(succeeded) * 100 / finalized) if finalized else None,
+            "states": states, "scenarios": breakdown(rows, "scenario", Scenario.choices),
+            "amounts": {currency: str(Decimal(amounts.get(currency, 0)).scaleb(-2)) for currency in CURRENCIES},
+        })
+
+
+class PaymentDiagnosticsAPIView(SPAAPIView):
+    def get(self, request, payment_id):
+        if not is_lab_admin(request.user):
+            raise PermissionDenied
+        payment = get_object_or_404(Payment.objects.select_related("buyer", "merchant"), pk=payment_id)
+        psp_status, psp = diagnostics.psp_record(payment.pk)
+        audit_status, audit = diagnostics.audit_records(payment.pk)
+        return Response({
+            "payment": {**PaymentView(payment).data, "key": payment.key,
+                        "state_label": payment.get_state_display(), "scenario_label": payment.get_scenario_display()},
+            "entries": list(payment.entries.order_by("pk").values("id", "state", "reason", "created")),
+            "receipts": list(payment.receipt_set.order_by("created", "pk").values("event_id", "state", "deliveries", "created")),
+            "jobs": list(payment.job_set.order_by("pk").values("id", "kind", "generation", "done", "due", "publish_after")),
+            "psp_status": psp_status, "psp": psp, "audit_status": audit_status, "audit": audit,
+        })
 
 
 @method_decorator(never_cache, name="dispatch")

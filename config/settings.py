@@ -36,6 +36,8 @@ TEMPLATES = [{
     ]},
 }]
 STATIC_URL = "/static/"
+SPA_BUILD_DIR = BASE_DIR / "frontend" / "dist"
+STATICFILES_DIRS = [("payments/spa/assets", SPA_BUILD_DIR / "assets")]
 LOGIN_URL = "login"
 LOGIN_REDIRECT_URL = "panel"
 LOGOUT_REDIRECT_URL = "login"
