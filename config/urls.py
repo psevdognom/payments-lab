@@ -1,6 +1,5 @@
 from django.conf import settings
 from django.contrib import admin
-from django.contrib.auth.views import LoginView, LogoutView
 from django.contrib.staticfiles.views import serve
 from django.urls import path
 from django.views.decorators.cache import cache_control
@@ -16,12 +15,17 @@ urlpatterns = [
     path("", views.panel, name="panel"),
     path("topups/", views.topup_page, name="topup_page"),
     path("topups/lab/", views.topup_page, {"lab": True}, name="topup_lab"),
-    path("login/", LoginView.as_view(template_name="payments/login.html"), name="login"),
-    path("logout/", LogoutView.as_view(), name="logout"),
+    path("login/", views.SPALoginView.as_view(), name="login"),
+    path("logout/", views.SPALogoutView.as_view(), name="logout"),
     path("profile/", views.profile, name="profile"),
     path("statistics/", views.statistics, name="statistics"),
     path("payments/<uuid:payment_id>/diagnostics/", views.payment_diagnostics, name="payment_diagnostics"),
     path("health/", views.health),
+    path("api/session/", views.session_status, name="session_status"),
+    path("api/profile/", views.ProfileAPIView.as_view(), name="profile_api"),
+    path("api/panel/", views.PanelAPIView.as_view(), name="panel_api"),
+    path("api/statistics/", views.StatisticsAPIView.as_view(), name="statistics_api"),
+    path("api/topup-options/", views.TopUpOptionsAPIView.as_view(), name="topup_options"),
     path("api/balances/", views.BalancesAPIView.as_view(), name="balances"),
     path("api/topups/", views.TopUpsAPIView.as_view(), name="topups"),
     path("api/topups/<uuid:topup_id>/", views.TopUpDetailAPIView.as_view(), name="topup_detail"),
@@ -29,5 +33,6 @@ urlpatterns = [
     path("api/payments/", views.PaymentsAPIView.as_view()),
     path("api/payments/<uuid:payment_id>/", views.PaymentDetailAPIView.as_view()),
     path("api/payments/<uuid:payment_id>/reconcile/", views.PaymentReconcileAPIView.as_view()),
+    path("api/payments/<uuid:payment_id>/diagnostics/", views.PaymentDiagnosticsAPIView.as_view(), name="diagnostics_api"),
     path("api/webhooks/psp/", views.PSPWebhookAPIView.as_view()),
 ]
