@@ -24,21 +24,24 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_http_methods
 from redis.exceptions import RedisError
+from rest_framework.exceptions import ParseError, UnsupportedMediaType, ValidationError
 from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from infrastructure.observability import log_event
 
-from . import balances, crypto, crypto_gateway, diagnostics, services, topups
+from . import balances, crypto, crypto_gateway, diagnostics, services, topups, wallet_activity
 from .forms import ProfileForm, StatisticsFilter
 from .models import (
     AccountBalance, BrokerFault, CURRENCIES, Payment, Profile, Role, Scenario, State, TopUp, TopUpState, TopUpStep,
+    WalletActivity,
 )
 from .permissions import is_buyer, is_lab_admin
 from .provider_codes import TOPUP_PROVIDER_LABELS
 from .serializers import (
     AdminOrder, AdminTopUpOrder, BuyerSelection, Callback, Order, PaymentView, SimulatedTransfer, TopUpOrder, TopUpView,
+    WalletDialogEvent,
 )
 from .throttles import MerchantThrottle
 
@@ -491,22 +494,47 @@ class TopUpDetailAPIView(APIView):
 
 
 @method_decorator(never_cache, name="dispatch")
-class SimulatedTransferAPIView(APIView):
+class CryptoWalletAPIView(APIView):
     http_method_names = ["post", "options"]
     permission_classes = [HasTopUpAccess]
     throttle_classes = [MerchantThrottle]
 
-    def post(self, request, topup_id):
+    def get_topup(self, request, topup_id):
         buyer = balance_owner(request)
-        topup = get_object_or_404(TopUp.objects.select_related("crypto_invoice"), buyer=buyer, pk=topup_id)
+        return get_object_or_404(TopUp.objects.select_related("crypto_invoice"), buyer=buyer, pk=topup_id)
+
+    def post(self, request, topup_id):
+        topup = self.get_topup(request, topup_id)
         invoice = getattr(topup, "crypto_invoice", None)
         if invoice is None or invoice.expires_at is None:
             return Response({"code": "invoice_pending", "detail": "Криптосчёт ещё недоступен"}, status=409)
-        form = SimulatedTransfer(data=request.data)
-        form.is_valid(raise_exception=True)
+        return self.handle_wallet_request(request, topup)
+
+
+class WalletActivityAPIView(CryptoWalletAPIView):
+    def handle_wallet_request(self, request, topup):
+        event = WalletDialogEvent(data=request.data)
+        event.is_valid(raise_exception=True)
+        wallet_activity.record(topup, request.user.pk, **event.validated_data)
+        return Response(status=202)
+
+
+class SimulatedTransferAPIView(CryptoWalletAPIView):
+    def handle_wallet_request(self, request, topup):
+        kind = WalletActivity.Kind.TRANSFER
+        try:
+            form = SimulatedTransfer(data=request.data)
+            form.is_valid(raise_exception=True)
+        except (ParseError, UnsupportedMediaType, ValidationError) as error:
+            wallet_activity.record(topup, request.user.pk, kind, http_status=error.status_code,
+                                   outcome="invalid_request")
+            raise
         status, result = crypto_gateway.send_transfer(topup, form.validated_data)
         if status in (200, 201):
+            wallet_activity.record(topup, request.user.pk, kind, http_status=status,
+                                   outcome="accepted" if status == 201 else "replayed", transfer_id=result)
             return Response({"transfer_id": result}, status=status)
+        wallet_activity.record(topup, request.user.pk, kind, http_status=status, outcome=result)
         messages = {
             "invoice_missing": "Mock PSP не нашёл счёт",
             "invoice_expired": "Срок счёта истёк",

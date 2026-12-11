@@ -43,9 +43,9 @@ export function url(path, params) {
   return query.size ? path + '?' + query : path
 }
 
-export async function request(path, { body, key, signal } = {}) {
+export async function request(path, { body, key, signal, keepalive } = {}) {
   const headers = { Accept: 'application/json' }
-  const options = { headers, signal, credentials: 'same-origin' }
+  const options = { headers, signal, keepalive, credentials: 'same-origin' }
   if (body !== undefined) {
     options.method = 'POST'
     options.body = JSON.stringify(body)

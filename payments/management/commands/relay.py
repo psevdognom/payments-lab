@@ -72,8 +72,12 @@ def publish_one(publish):
     if job is None:
         return False
     topup = job.topup
-    operation = ({"payment_id": str(job.payment_id)} if job.topup_id is None
-                 else {"topup_id": str(job.topup_id)})
+    if job.wallet_activity_id is not None:
+        operation = {"topup_id": str(job.wallet_activity.topup_id), "wallet_activity_id": job.wallet_activity_id}
+    elif topup is not None:
+        operation = {"topup_id": str(job.topup_id)}
+    else:
+        operation = {"payment_id": str(job.payment_id)}
     fault_stage = topup is not None and topup.broker_fault == job.kind
     if fault_stage and not topup.steps.filter(kind=TopUpStep.Kind.BROKER_WAIT).exists():
         stage = "отправка в PSP" if job.kind == "submit" else "сверка с PSP"

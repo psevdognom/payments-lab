@@ -23,6 +23,7 @@ const amount = ref('')
 const now = ref(Date.now())
 const controller = new AbortController()
 let timer
+let dialogId
 
 onMounted(() => { timer = setInterval(() => { now.value = Date.now() }, 1000) })
 onScopeDispose(() => {
@@ -61,6 +62,22 @@ function openWallet() {
   amount.value = props.invoice.amount
   walletStatus.value = ''
   wallet.value.showModal()
+  dialogId = crypto.randomUUID()
+  recordWalletEvent('opened', dialogId)
+}
+
+function walletClosed() {
+  if (!dialogId) return
+  recordWalletEvent('closed', dialogId)
+  dialogId = undefined
+}
+
+function recordWalletEvent(kind, id) {
+  const path = '/api/topups/' + encodeURIComponent(props.paymentId) + '/wallet-activity/'
+  request(url(path, { buyer_id: props.buyerId }), {
+    body: { kind, dialog_id: id },
+    keepalive: true,
+  }).catch(() => {})
 }
 
 async function sendTransfer() {
@@ -108,7 +125,7 @@ async function sendTransfer() {
       <button v-if="remaining && !receipt" class="primary" type="button" :disabled="sending" @click="openWallet">Открыть тестовый кошелёк</button>
     </template>
   </section>
-  <dialog ref="wallet" class="mock-wallet" aria-labelledby="mock-wallet-title">
+  <dialog ref="wallet" class="mock-wallet" aria-labelledby="mock-wallet-title" @close="walletClosed">
     <h2 id="mock-wallet-title">Тестовый кошелёк</h2>
     <form @submit.prevent="sendTransfer">
       <label for="wallet-destination">Тестовый адрес</label>

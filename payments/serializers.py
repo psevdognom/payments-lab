@@ -1,7 +1,7 @@
 from rest_framework import serializers
 
 from . import crypto
-from .models import BrokerFault, CURRENCIES, TOPUP_SCENARIOS, Payment, Profile, Role, Scenario, State, TopUp
+from .models import BrokerFault, CURRENCIES, TOPUP_SCENARIOS, Payment, Profile, Role, Scenario, State, TopUp, WalletActivity
 from .provider_codes import DEFAULT_TOPUP_PROVIDER, TOPUP_PROVIDER_LABELS
 
 
@@ -65,6 +65,11 @@ class SimulatedTransfer(serializers.Serializer):
         except ValueError as error:
             raise serializers.ValidationError({"amount": str(error)}) from error
         return attrs
+
+
+class WalletDialogEvent(serializers.Serializer):
+    kind = serializers.ChoiceField(choices=(WalletActivity.Kind.OPENED, WalletActivity.Kind.CLOSED))
+    dialog_id = serializers.UUIDField()
 
 
 class CounterpartyView(serializers.ModelSerializer):
