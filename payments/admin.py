@@ -66,6 +66,6 @@ class ReceiptAdmin(PaymentDataAdmin):
 
 @admin.register(Job)
 class JobAdmin(PaymentDataAdmin):
-    list_display = ("id", "payment_id", "topup_id", "kind", "done", "due", "publish_after")
-    search_fields = ("=payment__id", "=topup__id")
+    list_display = ("id", "payment_id", "topup_id", "wallet_activity_id", "kind", "done", "due", "publish_after")
+    search_fields = ("=payment__id", "=topup__id", "=wallet_activity__topup__id")
     list_filter = ("kind", "done")
