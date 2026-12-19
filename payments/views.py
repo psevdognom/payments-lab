@@ -292,9 +292,9 @@ class PanelAPIView(SPAAPIView):
         page = payment_page(ordered_payments(rows), request.query_params.get("page", 1)) if administrator else None
         cache_trace = {}
         return Response({
-            "total": page.paginator.count if page else recent_count(request.user.profile, rows, cache_trace),
+            "total": page.paginator.count if page is not None else recent_count(request.user.profile, rows, cache_trace),
             "cache": cache_trace,
-            "page": {"number": page.number, "pages": page.paginator.num_pages} if page else None,
+            "page": {"number": page.number, "pages": page.paginator.num_pages} if page is not None else None,
             "scenarios": dict(Scenario.choices),
             "states": dict(State.choices),
             "currencies": CURRENCIES,

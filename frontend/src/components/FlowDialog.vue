@@ -17,6 +17,7 @@ const loading = ref(false)
 const speed = ref(1)
 const tab = ref('data')
 const mode = ref('live')
+const paused = ref(false)
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
 const selected = ref('')
 const context = ref()
@@ -71,7 +72,8 @@ function waitText(job) {
 
 function select(row, autoplay = false) {
   if (!row) return
-  if (!autoplay) mode.value = 'paused'
+  if (!autoplay) mode.value = 'manual'
+  paused.value = false
   context.value = undefined
   selected.value = row.id
   nextTick(() => {
@@ -88,7 +90,8 @@ function select(row, autoplay = false) {
 
 function inspect(row) {
   context.value = row
-  mode.value = 'paused'
+  mode.value = 'manual'
+  paused.value = false
   tab.value = row.action === 'redis' ? 'info' : 'data'
 }
 function service(name) {
@@ -108,18 +111,23 @@ function follow() {
   select(rows.value.at(-1), true)
 }
 
+function togglePlayback() {
+  if (mode.value === 'manual') mode.value = 'replay'
+  else paused.value = !paused.value
+}
+
 function animate() {
   clearTimeout(animator)
-  if (mode.value === 'paused') return
+  if (paused.value || mode.value === 'manual') return
   const backlog = rows.value.length - 1 - index.value
   if (!backlog) {
-    if (mode.value === 'replay') mode.value = 'paused'
+    if (mode.value === 'replay') mode.value = 'manual'
     return
   }
   if (mode.value === 'live' && reducedMotion.matches) return follow()
   animator = setTimeout(() => select(rows.value[index.value + 1], true), duration.value)
 }
-watch([mode, speed, index, rows], animate, { flush: 'post' })
+watch([mode, paused, speed, index, rows], animate, { flush: 'post' })
 
 async function load() {
   clearTimeout(timer)
@@ -195,11 +203,11 @@ onScopeDispose(() => {
           <button v-if="canOpenWallet" class="flow-wallet" @click="emit('wallet')">Открыть тестовый кошелёк</button>
           <button class="flow-exit" aria-label="Закрыть схему" @click="dialog.close()">×</button>
         </div>
-        <FlowMap :event="current" :visited="visited" :duration="duration" @select="service" />
+        <FlowMap :event="current" :visited="visited" :duration="duration" :paused="paused" @select="service" />
         <div class="flow-toolbar">
-          <button :class="{ following: mode === 'live' }" @click="follow">{{ snapshot?.live ? '● Сейчас' : 'К итогу' }}</button>
+          <button :class="{ following: mode === 'live' && !paused }" @click="follow">{{ snapshot?.live ? '● Сейчас' : 'К итогу' }}</button>
           <button :disabled="index <= 0" aria-label="Предыдущий шаг" @click="select(rows[index-1])">‹</button>
-          <button :disabled="!rows.length" @click="mode = mode === 'paused' ? 'replay' : 'paused'">{{ mode === 'paused' ? '▶ Пуск' : 'Ⅱ Пауза' }}</button>
+          <button :disabled="!rows.length" @click="togglePlayback">{{ paused || mode === 'manual' ? '▶ Пуск' : 'Ⅱ Пауза' }}</button>
           <button :disabled="index >= rows.length-1" aria-label="Следующий шаг" @click="select(rows[index+1])">›</button>
           <button :disabled="!rows.length" @click="replay">↻ С начала</button>
           <select v-model.number="speed" aria-label="Скорость воспроизведения">

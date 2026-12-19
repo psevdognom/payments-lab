@@ -41,6 +41,13 @@ class AdministratorAccess(PaymentFixtures):
     def submit(self, payload):
         return self.api.post("/api/payments/", payload, format="json", HTTP_IDEMPOTENCY_KEY="admin-order")
 
+    def test_admin_can_open_panel_before_first_payment(self):
+        Payment.objects.all().delete()
+        panel = self.api.get("/api/panel/").data
+        self.assertEqual(panel["total"], 0)
+        self.assertEqual(panel["page"], {"number": 1, "pages": 1})
+        self.assertTrue(panel["can_create"])
+
     def test_admin_form_lists_active_buyers(self):
         panel = self.api.get("/api/panel/").data
         self.assertTrue(panel["can_create"])

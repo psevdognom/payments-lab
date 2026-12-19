@@ -2,7 +2,7 @@
 import { computed, onMounted, onScopeDispose, ref } from 'vue'
 import { services } from '../flowLabels'
 
-const props = defineProps({ event: Object, visited: Set, duration: Number })
+const props = defineProps({ event: Object, visited: Set, duration: Number, paused: Boolean })
 defineEmits(['select'])
 const media = window.matchMedia('(max-width: 740px)')
 const compact = ref(media.matches)
@@ -54,7 +54,7 @@ const active = computed(() => {
         <path :d="active" fill="none" stroke="var(--beam)" stroke-width="2.5" />
         <path class="flow-packet" :d="active" pathLength="100" stroke="var(--beam)" fill="none"
               stroke-width="7" stroke-linecap="round" stroke-dasharray="6 110"
-              :style="{animationDuration: duration + 'ms'}" />
+              :style="{animationDuration: duration + 'ms', animationPlayState: paused ? 'paused' : 'running'}" />
       </g>
       <g v-for="([x,y], name) in coords" :key="name"
          :transform="'translate(' + x + ' ' + y + ')'" class="service-node"

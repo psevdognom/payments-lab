@@ -1,4 +1,10 @@
 :root{color-scheme:light;--ink:#192f2c;--muted:#506661;--line:#c8d7cf;--green:#00644f}
+@media(prefers-reduced-motion:no-preference){
+  dialog[open]{animation:dialog-enter .18s ease-out}
+  dialog[open]::backdrop{animation:backdrop-enter .18s ease-out}
+}
+@keyframes dialog-enter{from{opacity:0;transform:translateY(10px) scale(.985)}}
+@keyframes backdrop-enter{from{opacity:0}}
 *{box-sizing:border-box}body{margin:0;background:#eff3ed;color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif}
 header{background:#143f37;color:white;padding:1rem max(5vw,1rem);display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap}
 header strong{font:600 1.15rem 'IBM Plex Mono',monospace}header span{color:#c9dfd5}
