@@ -1,3 +1,4 @@
+import re
 import uuid
 
 from django.conf import settings
@@ -28,7 +29,7 @@ class State(models.TextChoices):
 
 class TopUpState(models.TextChoices):
     PENDING = "pending", "В очереди"
-    CHECKING = "checking", "Сверка с PSP"
+    CHECKING = "checking", "Сверка"
     SUCCEEDED = "succeeded", "Зачислено"
     DECLINED = "declined", "Отклонено"
     EXPIRED = "expired", "Срок истёк"
@@ -103,10 +104,29 @@ class TopUp(models.Model):
     currency = models.CharField(max_length=3, choices=[(code, code) for code in CURRENCIES])
     scenario = models.CharField(max_length=16, choices=[(item.value, item.label) for item in TOPUP_SCENARIOS])
     provider = models.CharField(max_length=8, choices=TOPUP_PROVIDER_LABELS, default=DEFAULT_TOPUP_PROVIDER)
+    provider_reference = models.CharField(max_length=32, blank=True)
+    provider_status = models.CharField(max_length=32, blank=True)
     broker_fault = models.CharField(max_length=8, choices=BrokerFault.choices, default=BrokerFault.NONE)
     state = models.CharField(max_length=16, choices=TopUpState.choices, default=TopUpState.PENDING)
     reason = models.CharField(max_length=120, default="Заявка принята")
     created = models.DateTimeField(auto_now_add=True)
+
+    @property
+    def provider_name(self):
+        invoice = getattr(self, "crypto_invoice", None) if self.provider == "crypto" else None
+        return crypto.ASSET_LABELS[invoice.asset] if invoice else self.get_provider_display()
+
+    @property
+    def state_label(self):
+        if self.state == TopUpState.CHECKING:
+            return f"Сверка с {self.provider_name}"
+        return self.get_state_display()
+
+    def display_reason(self, reason):
+        # Old steps and flow events keep their original text in the database.
+        if self.provider == DEFAULT_TOPUP_PROVIDER:
+            return reason
+        return re.sub(r"\b(?:Mock )?PSP\b", self.provider_name, reason)
 
     class Meta:
         constraints = [
@@ -132,8 +152,8 @@ class CryptoInvoice(models.Model):
 class TopUpStep(models.Model):
     class Kind(models.TextChoices):
         ACCEPTED = "accepted", "Заявка принята"
-        SUBMIT = "submit", "Запрос к Mock PSP"
-        VERIFY = "verify", "Сверка с Mock PSP"
+        SUBMIT = "submit", "Отправка заявки"
+        VERIFY = "verify", "Сверка"
         CREDIT = "credit", "Зачисление"
         BROKER_WAIT = "broker_wait", "Имитация сбоя RabbitMQ"
         BROKER_RETRY = "broker_retry", "Публикация возобновлена"

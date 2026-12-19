@@ -51,15 +51,15 @@ PAYMENTS_PAGE_SIZE = 100
 IDEMPOTENCY_KEY = re.compile(r"[A-Za-z0-9_.:-]{1,96}")
 INVALID_KEY = "Нужен Idempotency-Key из 1–96 символов A–Z, a–z, 0–9, _, ., :, -"
 TOPUP_CASES = (
-    (Scenario.SUCCESS, BrokerFault.NONE, "Успех", "Mock PSP подтверждает оплату. После сверки сумма поступает на баланс."),
-    (Scenario.DECLINE, BrokerFault.NONE, "Отказ", "Mock PSP отклоняет оплату. Баланс остаётся прежним."),
+    (Scenario.SUCCESS, BrokerFault.NONE, "Успех", "После подтверждения и сверки сумма поступает на баланс."),
+    (Scenario.DECLINE, BrokerFault.NONE, "Отказ", "Оплата отклонена. Баланс остаётся прежним."),
     (Scenario.TIMEOUT, BrokerFault.NONE, "Таймаут после оплаты", "Ответ на POST теряется. Воркер проверяет поступление отдельным GET."),
 )
 TOPUP_BROKER_CASES = (
     (Scenario.SUCCESS, BrokerFault.SUBMIT, BrokerFault.SUBMIT.label,
      "Заявка остаётся в очереди. Через шесть секунд relay сможет отправить задание на оплату."),
     (Scenario.SUCCESS, BrokerFault.VERIFY, BrokerFault.VERIFY.label,
-     "PSP принимает оплату. Через шесть секунд relay сможет отправить задание на сверку и зачисление."),
+     "Оплата принята. Через шесть секунд relay сможет отправить задание на сверку и зачисление."),
 )
 
 
@@ -320,6 +320,7 @@ class TopUpOptionsAPIView(SPAAPIView):
                       for scenario, fault, label, help_text in TOPUP_CASES + (TOPUP_BROKER_CASES if lab else ())],
             "scenarios": {value: label for value, _, label, _ in TOPUP_CASES},
             "providers": TOPUP_PROVIDER_LABELS,
+            "crypto_asset_labels": crypto.ASSET_LABELS,
             "crypto_networks": crypto.NETWORKS_BY_ASSET,
             "crypto_network_labels": crypto.NETWORK_LABELS,
             "broker_faults": dict(BrokerFault.choices),
@@ -526,6 +527,12 @@ class TopUpDetailAPIView(APIView):
         data = TopUpView(topup).data
         data["key"] = topup.key
         data["history"] = topup.history
+        for step in data["history"]:
+            step["reason"] = topup.display_reason(step["reason"])
+            if step["kind"] == TopUpStep.Kind.SUBMIT:
+                step["label"] = f"Запрос к {topup.provider_name}"
+            elif step["kind"] == TopUpStep.Kind.VERIFY:
+                step["label"] = f"Сверка с {topup.provider_name}"
         invoice = getattr(topup, "crypto_invoice", None)
         if invoice:
             data["crypto_invoice"] = {
@@ -588,10 +595,10 @@ class SimulatedTransferAPIView(CryptoWalletAPIView):
             return Response({"transfer_id": result}, status=status)
         wallet_activity.record(topup, request.user.pk, kind, http_status=status, outcome=result)
         messages = {
-            "invoice_missing": "Mock PSP не нашёл счёт",
+            "invoice_missing": f"{topup.provider_name} · счёт не найден",
             "invoice_expired": "Срок счёта истёк",
             "transfer_mismatch": "Актив, сеть, адрес или сумма не совпадают со счётом",
-            "unavailable": "Mock PSP недоступен. Повторите перевод с теми же реквизитами",
+            "unavailable": f"{topup.provider_name} · нет связи. Повторите перевод с теми же реквизитами",
         }
         return Response({"code": result, "detail": messages[result]}, status=status)
 

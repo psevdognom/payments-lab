@@ -96,6 +96,10 @@ def report(operation, cursor):
         events.extend(historical(operation))
     other, callbacks, remote, available = psp_events(kind, operation.pk, remote)
     events.extend(other)
+    if not payment:
+        for event in events:
+            if "reason" in event["data"]:
+                event["data"]["reason"] = operation.display_reason(event["data"]["reason"])
     events.sort(key=lambda item: item["created"])
     now = timezone.now()
     pending = pending_jobs(operation, payment, now)
@@ -118,9 +122,14 @@ def report(operation, cursor):
         pending.insert(0, {"kind": "review", "source": "client", "target": "web"})
     more = len(rows) == PAGE_SIZE or len(other) == PAGE_SIZE
     return {
-        "operation": {"id": str(operation.pk), "state": operation.state, "label": operation.get_state_display(),
+        "operation": {"id": str(operation.pk), "state": operation.state,
+                      "label": operation.get_state_display() if payment else operation.state_label,
                       "amount": operation.amount, "currency": operation.currency, "scenario": operation.scenario,
-                      "provider": getattr(operation, "provider", "mock")},
+                      "provider": getattr(operation, "provider", "mock"),
+                      **({} if payment else {"provider_name": operation.provider_name,
+                                             "provider_reference": operation.provider_reference,
+                                             "provider_status": operation.provider_status}),
+                      **({"crypto_asset": invoice.asset, "crypto_network": invoice.network} if invoice else {})},
         "events": events, "pending": pending, "partial": partial, "server_time": now,
         "sources": {"postgres": True, "psp": available},
         "cursor": f"{rows[-1].pk if rows else local}.{remote}", "more": more,

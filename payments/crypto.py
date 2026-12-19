@@ -2,6 +2,7 @@ import re
 from uuid import UUID
 
 ASSET_DECIMALS = {"USDT": 6, "BTC": 8, "ETH": 18}
+ASSET_LABELS = {"USDT": "USDT", "BTC": "Bitcoin (BTC)", "ETH": "Ethereum (ETH)"}
 NETWORKS_BY_ASSET = {"USDT": ("ethereum", "tron"), "BTC": ("bitcoin",), "ETH": ("ethereum",)}
 NETWORK_LABELS = {"bitcoin": "Bitcoin", "ethereum": "Ethereum", "tron": "Tron"}
 REQUIRED_CONFIRMATIONS = {"bitcoin": 2, "ethereum": 3, "tron": 2}

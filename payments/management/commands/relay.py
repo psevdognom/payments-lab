@@ -95,7 +95,7 @@ def _publish_one(publish):
     fields = dict(job_id=job.pk, kind=job.kind, generation=job.generation, queue=queue)
     fault_stage = topup is not None and topup.broker_fault == job.kind
     if fault_stage and not topup.steps.filter(kind=TopUpStep.Kind.BROKER_WAIT).exists():
-        stage = "отправка в PSP" if job.kind == "submit" else "сверка с PSP"
+        stage = f"отправка в {topup.provider_name}" if job.kind == "submit" else f"сверка с {topup.provider_name}"
         topup.steps.create(
             kind=TopUpStep.Kind.BROKER_WAIT,
             reason=f"Имитация недоступности брокера · {stage} · повтор через 6 секунд",

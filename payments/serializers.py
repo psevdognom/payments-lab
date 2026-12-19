@@ -41,10 +41,12 @@ class AdminTopUpOrder(TopUpOrder, BuyerSelection):
 class TopUpView(serializers.ModelSerializer):
     class Meta:
         model = TopUp
-        fields = ["id", "amount", "currency", "scenario", "provider", "broker_fault", "state", "reason", "created"]
+        fields = ["id", "amount", "currency", "scenario", "provider", "provider_name", "provider_reference",
+                  "provider_status", "broker_fault", "state", "state_label", "reason", "created"]
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
+        data["reason"] = instance.display_reason(instance.reason)
         invoice = getattr(instance, "crypto_invoice", None) if instance.provider == "crypto" else None
         if invoice:
             data.update(crypto_asset=invoice.asset, crypto_network=invoice.network)
