@@ -1,5 +1,6 @@
-from django.db import transaction
 from http import HTTPStatus
+
+from django.db import transaction
 
 from . import flow
 from .flow_codes import Action, FlowOutcome, Node
@@ -20,7 +21,8 @@ def record(topup, actor_id, kind, *, dialog_id=None, http_status=None, outcome="
         )
         if not created:
             return
-    flow.record(topup, Node.CLIENT, Node.WEB, Action.WALLET, FlowOutcome.ERROR if http_status and http_status >= HTTPStatus.BAD_REQUEST else FlowOutcome.OK,
+    failed = http_status is not None and http_status >= HTTPStatus.BAD_REQUEST
+    flow.record(topup, Node.CLIENT, Node.WEB, Action.WALLET, FlowOutcome.ERROR if failed else FlowOutcome.OK,
                 kind=kind, wallet_activity_id=activity.pk, status_code=http_status, result=outcome,
                 transfer_id=transfer_id)
     job = Job.objects.create(wallet_activity=activity, kind=JobKind.AUDIT)

@@ -12,8 +12,8 @@ from infrastructure.observability import log_event
 from . import flow, topups
 from .flow_codes import Action, FlowOutcome, Node
 from .models import Job
-from .statuses import JobKind
 from .services import execute
+from .statuses import JobKind
 
 log = logging.getLogger(__name__)
 

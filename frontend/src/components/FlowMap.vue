@@ -1,5 +1,7 @@
 <script setup>
 import { computed, onMounted, onScopeDispose, ref } from 'vue'
+import { Service } from '../flowCodes'
+import { flowText } from '../messages/flow'
 
 const props = defineProps({ services: Object, event: Object, visited: Set, duration: Number, paused: Boolean })
 defineEmits(['select'])
@@ -47,7 +49,7 @@ const active = computed(() => {
 
 <template>
   <div class="service-map" :data-outcome="event?.outcome">
-    <svg :viewBox="compact ? '0 0 512 338' : '0 0 1120 230'" aria-label="Связи между сервисами">
+    <svg :viewBox="compact ? '0 0 512 338' : '0 0 1120 230'" :aria-label="flowText.map">
       <path v-for="link in links" :key="link" :d="path(link)" fill="none" stroke="#3c6662" stroke-width="2" />
       <g v-if="active" :key="event.id">
         <path :d="active" fill="none" stroke="var(--beam)" stroke-width="2.5" />
@@ -58,8 +60,8 @@ const active = computed(() => {
       <g v-for="([x,y], name) in coords" :key="name"
          :transform="'translate(' + x + ' ' + y + ')'" class="service-node"
          :class="{ used: visited.has(name), active: [event?.source, event?.target].includes(name) }"
-         :role="visited.has(name) || name === 'redis' ? 'button' : undefined"
-         :tabindex="visited.has(name) || name === 'redis' ? 0 : undefined"
+         :role="visited.has(name) || name === Service.REDIS ? 'button' : undefined"
+         :tabindex="visited.has(name) || name === Service.REDIS ? 0 : undefined"
          :aria-label="services[name]" @click="$emit('select', name)" @keydown.enter.prevent="$emit('select', name)"
          @keydown.space.prevent="$emit('select', name)">
         <rect x="-73" y="-26" width="146" height="52" rx="10"/>

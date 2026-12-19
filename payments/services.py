@@ -10,8 +10,8 @@ from infrastructure.observability import log_event
 
 from . import balances, flow, gateway
 from .errors import Errors
-from .messages import PaymentText
 from .flow_codes import Action, FlowOutcome, Node
+from .messages import PaymentText
 from .models import Entry, Job, Payment, Receipt, State
 from .provider_codes import Outcome
 from .statuses import JobKind
@@ -103,7 +103,8 @@ def claim(job_id):
     payment = Payment.objects.select_for_update().get(pk=pointer.payment_id)
     job = Job.objects.get(pk=job_id)
     if job.done or job.due > timezone.now() or job.generation != payment.generation:
-        flow.record(payment, Node.WORKER, Node.POSTGRES, Action.SKIPPED, FlowOutcome.SKIP, job_id=job.pk, generation=job.generation)
+        flow.record(payment, Node.WORKER, Node.POSTGRES, Action.SKIPPED, FlowOutcome.SKIP,
+                    job_id=job.pk, generation=job.generation)
         log_event(log, logging.DEBUG, *Events.PAYMENT_JOB_SKIPPED,
                   job_id=job.pk, payment_id=str(payment.pk), generation=job.generation, job_kind=job.kind)
         return None
@@ -127,7 +128,8 @@ def finish(payment_id, generation, action, result):
     if payment.state in FINAL:
         if result.outcome in FINAL and result.outcome != payment.state:
             _validate_transition(payment, result.outcome)
-        flow.record(payment, Node.WORKER, Node.POSTGRES, Action.STALE, FlowOutcome.SKIP, state=payment.state, generation=generation)
+        flow.record(payment, Node.WORKER, Node.POSTGRES, Action.STALE, FlowOutcome.SKIP,
+                    state=payment.state, generation=generation)
         return
     if payment.generation != generation:
         flow.record(payment, Node.WORKER, Node.POSTGRES, Action.STALE, FlowOutcome.SKIP, generation=generation)

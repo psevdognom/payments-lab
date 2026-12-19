@@ -13,7 +13,6 @@ from sentry_sdk.integrations.logging import LoggingIntegration
 
 from infrastructure.messages import InfrastructureErrors, LogText
 
-
 request_id = ContextVar("request_id", default=None)
 LEVELS = {name: getattr(logging, name) for name in ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")}
 FIELDS = (

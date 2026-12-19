@@ -2,7 +2,13 @@
 import { computed, onMounted, onScopeDispose, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { request, session, url } from '../api'
+import {
+  Asset, BrokerFault, ErrorCode, HttpStatus, Operation, Provider, Scenario, StepKind, TopUpState,
+} from '../codes'
 import { dateTime, money, shortId, time } from '../format'
+import { common, titles } from '../messages/common'
+import { errors } from '../messages/errors'
+import { topUpText } from '../messages/topups'
 import { usePolling } from '../usePolling'
 import CryptoInvoice from '../components/CryptoInvoice.vue'
 import FlowDialog from '../components/FlowDialog.vue'
@@ -15,7 +21,7 @@ const wallet = ref()
 const router = useRouter()
 const lab = route.meta.lab
 const administrator = session.value.administrator
-const heading = lab ? 'Тестирование пополнений' : 'Пополнения'
+const heading = route.meta.title
 const endpoint = '/api/topups/'
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 const maxAmount = 10 ** 12
@@ -26,10 +32,10 @@ const selectedId = computed(() => typeof route.query.id === 'string' ? route.que
 const ready = computed(() => Boolean(options.value && (!administrator || options.value.buyers.some(item => String(item.id) === buyer.value))))
 const amount = ref(12500)
 const currency = ref('RUB')
-const method = ref('paypal')
+const method = ref(Provider.PAYPAL)
 const caseIndex = ref(0)
 const asset = computed(() => options.value?.crypto_networks[method.value] ? method.value : '')
-const provider = computed(() => asset.value ? 'crypto' : method.value)
+const provider = computed(() => asset.value ? Provider.CRYPTO : method.value)
 const network = ref('')
 const networks = computed(() => options.value?.crypto_networks[asset.value] || [])
 const key = ref(crypto.randomUUID())
@@ -106,7 +112,7 @@ watch([ready, buyer, selectedId], () => {
 }, { immediate: true })
 
 function providerLabel(item) {
-  return item.crypto_asset === 'USDT'
+  return item.crypto_asset === Asset.USDT
     ? item.provider_name + ' · ' + options.value.crypto_network_labels[item.crypto_network]
     : item.provider_name
 }
@@ -117,19 +123,19 @@ const flowProvider = computed(() => {
 })
 
 function scenarioLabel(item) {
-  if (item.broker_fault && item.broker_fault !== 'none') return options.value.broker_faults[item.broker_fault]
-  return item.crypto_asset ? 'Тестовый перевод' : options.value.scenarios[item.scenario]
+  if (item.broker_fault && item.broker_fault !== BrokerFault.NONE) return options.value.broker_faults[item.broker_fault]
+  return item.crypto_asset ? topUpText.testTransfer : options.value.scenarios[item.scenario]
 }
 
 const labResult = computed(() => {
   const item = detail.value
-  if (!item || (item.crypto_invoice && item.state !== 'succeeded')) return ''
-  if (item.history.some(step => step.kind === 'credit')) return money(item.amount, item.currency) + ' зачислено после сверки.'
-  if (item.state === 'declined') return providerLabel(item) + ' · отказ подтверждён. По этой заявке зачисления нет.'
-  if (item.state === 'succeeded') return 'Заявка зачислена. Для этой операции сохранён итоговый статус.'
-  return item.history.at(-1)?.kind === 'broker_wait'
-    ? 'Заявка ждёт повторной публикации в RabbitMQ.'
-    : 'Выполняется проверка пополнения.'
+  if (!item || (item.crypto_invoice && item.state !== TopUpState.SUCCEEDED)) return ''
+  if (item.history.some(step => step.kind === StepKind.CREDIT)) return topUpText.credited(money(item.amount, item.currency))
+  if (item.state === TopUpState.DECLINED) return topUpText.declined(providerLabel(item))
+  if (item.state === TopUpState.SUCCEEDED) return topUpText.succeeded
+  return item.history.at(-1)?.kind === StepKind.BROKER_WAIT
+    ? topUpText.brokerWait
+    : topUpText.checking
 })
 
 function refresh() {
@@ -146,11 +152,11 @@ function postOrder(body, orderKey) {
 async function createTopUp() {
   if (!ready.value || posting.value) return
   posting.value = true
-  result.value = 'Отправка заявки…'
+  result.value = topUpText.sending
   const activeBuyer = buyer.value
   const body = { amount: amount.value, currency: currency.value, provider: provider.value }
-  if (provider.value === 'crypto') {
-    Object.assign(body, { scenario: 'success', broker_fault: 'none', crypto_asset: asset.value, crypto_network: network.value })
+  if (provider.value === Provider.CRYPTO) {
+    Object.assign(body, { scenario: Scenario.SUCCESS, broker_fault: BrokerFault.NONE, crypto_asset: asset.value, crypto_network: network.value })
   } else {
     const { scenario, fault } = options.value.cases[caseIndex.value]
     Object.assign(body, { scenario, broker_fault: fault })
@@ -159,12 +165,12 @@ async function createTopUp() {
     const { data, status } = await postOrder(body, key.value)
     if (controller.signal.aborted || activeBuyer !== buyer.value) return
     key.value = crypto.randomUUID()
-    result.value = (status === 201 ? 'Заявка создана' : 'Заявка уже существует') + ' · ' + data.id
+    result.value = (status === HttpStatus.CREATED ? topUpText.created : topUpText.exists) + ' · ' + data.id
     await selectItem(data.id)
     refresh()
   } catch (error) {
     if (!controller.signal.aborted && activeBuyer === buyer.value) {
-      result.value = error.status ? error.message : 'Не удалось получить ответ. Повторите отправку с тем же ключом.'
+      result.value = error.status ? error.message : errors.retryTopUp
     }
   } finally {
     posting.value = false
@@ -178,20 +184,20 @@ async function replay(conflict) {
   const active = () => !controller.signal.aborted && buyer.value === activeBuyer && selectedId.value === id
   const changedAmount = amount < maxAmount ? amount + 1 : amount - 1
   posting.value = true
-  replayResult.value = 'Отправка запроса…'
+  replayResult.value = common.sendingRequest
   try {
     const { status, data } = await postOrder({
       amount: conflict ? changedAmount : amount, currency, provider, scenario, broker_fault, crypto_asset, crypto_network,
     }, key)
     if (!active()) return
-    replayResult.value = !conflict && status === 200 && data.id === id
-      ? '200 · Повтор вернул прежнюю заявку ' + id
-      : status + ' · Получен неожиданный результат.'
+    replayResult.value = !conflict && status === HttpStatus.OK && data.id === id
+      ? topUpText.replayed(id)
+      : topUpText.unexpected(status)
     refresh()
   } catch (error) {
     if (!active()) return
-    replayResult.value = conflict && error.status === 409 && error.data?.code === 'idempotency_conflict'
-      ? '409 · Конфликт ключа при изменении суммы. Исходная заявка ' + id
+    replayResult.value = conflict && error.status === HttpStatus.CONFLICT && error.data?.code === ErrorCode.IDEMPOTENCY_CONFLICT
+      ? topUpText.conflict(id)
       : error.message
   } finally {
     posting.value = false
@@ -200,98 +206,98 @@ async function replay(conflict) {
 </script>
 
 <template>
-  <FlowDialog v-if="flow" :run="flow" kind="topups" :buyer="buyer" :provider-name="flowProvider" :network-labels="options.crypto_network_labels"
+  <FlowDialog v-if="flow" :run="flow" :kind="Operation.TOPUPS" :buyer="buyer" :provider-name="flowProvider" :network-labels="options.crypto_network_labels"
     :can-open-wallet="Boolean(detail?.id === flow.id && wallet?.canOpen)"
     @wallet="wallet?.openWallet()" @close="flow = null" />
   <div id="topups-page">
     <h1>{{ heading }}</h1>
     <div class="topup-intro">
-      <p class="muted">Тестовые операции{{ administrator ? '' : ' для ' + session.account.display_name }} · без реальных переводов</p>
-      <RouterLink v-if="administrator" :to="{ name: 'panel' }">К платежам</RouterLink>
-      <RouterLink v-else-if="lab" :to="{ name: 'topups' }">Все пополнения</RouterLink>
-      <RouterLink v-else :to="{ name: 'topupLab' }">Тестирование пополнений</RouterLink>
+      <p class="muted">{{ topUpText.intro(administrator ? null : session.account.display_name) }}</p>
+      <RouterLink v-if="administrator" :to="{ name: 'panel' }">{{ common.payments }}</RouterLink>
+      <RouterLink v-else-if="lab" :to="{ name: 'topups' }">{{ topUpText.all }}</RouterLink>
+      <RouterLink v-else :to="{ name: 'topupLab' }">{{ titles.topupLab }}</RouterLink>
     </div>
 
-    <p v-if="optionsError" class="errorlist" role="alert">{{ optionsError }} <button @click="loadOptions">Повторить</button></p>
-    <p v-else-if="!options" role="status">Загрузка пополнений…</p>
+    <p v-if="optionsError" class="errorlist" role="alert">{{ optionsError }} <button @click="loadOptions">{{ common.retry }}</button></p>
+    <p v-else-if="!options" role="status">{{ topUpText.loading }}</p>
     <template v-if="options">
       <section v-if="administrator" class="topup-buyer-picker" aria-labelledby="topup-buyer-label">
-        <label id="topup-buyer-label" for="topup-buyer">Покупатель</label>
+        <label id="topup-buyer-label" for="topup-buyer">{{ common.buyer }}</label>
         <select id="topup-buyer" :value="buyer" :disabled="posting || !options.buyers.length" @change="selectBuyer($event.target.value)">
-          <option value="">{{ options.buyers.length ? 'Выберите покупателя' : 'Нет активных покупателей' }}</option>
+          <option value="">{{ options.buyers.length ? common.selectBuyer : topUpText.noBuyers }}</option>
           <option v-for="item in options.buyers" :key="item.id" :value="String(item.id)">{{ item.display_name }} ({{ item.username }})</option>
         </select>
-        <p class="muted form-help">Успешное пополнение зачисляется на баланс выбранного покупателя.</p>
+        <p class="muted form-help">{{ topUpText.buyerHelp }}</p>
       </section>
 
       <section aria-labelledby="topup-balance-title" class="topup-balances">
-        <h2 id="topup-balance-title">Доступный баланс</h2>
+        <h2 id="topup-balance-title">{{ topUpText.available }}</h2>
         <div class="topup-balances-grid">
           <div v-for="item in options.currencies" :key="item">
             <span class="muted">{{ item }}</span>
             <strong>{{ balances[item] == null ? '—' : money(balances[item], item) }}</strong>
           </div>
         </div>
-        <p class="muted form-help" role="status">{{ !ready ? 'Выберите покупателя.' : balancePoll.error.value || (!Object.keys(balances).length ? 'Загрузка баланса…' : '') }}</p>
+        <p class="muted form-help" role="status">{{ !ready ? topUpText.selectBuyer : balancePoll.error.value || (!Object.keys(balances).length ? common.loadingBalance : '') }}</p>
       </section>
 
       <div class="topup-workspace">
         <section aria-labelledby="new-topup-title">
-          <h2 id="new-topup-title">{{ lab ? 'Запустить кейс' : 'Новое пополнение' }}</h2>
+          <h2 id="new-topup-title">{{ lab ? topUpText.run : topUpText.newTopUp }}</h2>
           <form @submit.prevent="createTopUp">
             <fieldset class="topup-inputs" :disabled="!ready || posting">
               <div class="pair">
                 <div>
-                  <label for="topup-amount">Сумма</label>
+                  <label for="topup-amount">{{ common.amount }}</label>
                   <input id="topup-amount" v-model.number="amount" type="number" min="1" :max="maxAmount" required aria-describedby="amount-unit">
                 </div>
                 <div>
-                  <label for="topup-currency">Валюта</label>
+                  <label for="topup-currency">{{ common.currency }}</label>
                   <select id="topup-currency" v-model="currency"><option v-for="item in options.currencies" :key="item">{{ item }}</option></select>
                 </div>
               </div>
-              <p id="amount-unit" class="muted form-help">В копейках или центах</p>
+              <p id="amount-unit" class="muted form-help">{{ topUpText.amountUnits }}</p>
 
-              <label for="topup-provider">Провайдер</label>
+              <label for="topup-provider">{{ common.provider }}</label>
               <select id="topup-provider" v-model="method">
-                <option v-for="code in ['paypal', 'skrill', 'wise']" :key="code" :value="code">{{ options.providers[code] }}</option>
-                <optgroup label="Криптовалюты">
+                <option v-for="code in [Provider.PAYPAL, Provider.SKRILL, Provider.WISE]" :key="code" :value="code">{{ options.providers[code] }}</option>
+                <optgroup :label="topUpText.crypto">
                   <option v-for="(label, code) in options.crypto_asset_labels" :key="code" :value="code">{{ label }}</option>
                 </optgroup>
-                <option value="mock">{{ options.providers.mock }}</option>
+                <option :value="Provider.MOCK">{{ options.providers[Provider.MOCK] }}</option>
               </select>
 
               <div v-if="asset">
-                <label for="crypto-network">Сеть</label>
+                <label for="crypto-network">{{ common.network }}</label>
                 <select id="crypto-network" v-model="network" required>
                   <option v-for="item in networks" :key="item" :value="item">{{ options.crypto_network_labels[item] }}</option>
                 </select>
               </div>
 
               <fieldset v-else class="topup-cases">
-                <legend>{{ lab ? 'Вариант проверки' : 'Сценарий' }} · {{ options.providers[provider] }}</legend>
+                <legend>{{ lab ? topUpText.testCase : common.scenario }} · {{ options.providers[provider] }}</legend>
                 <label v-for="(item, index) in options.cases" :key="item.scenario + item.fault" class="topup-case">
                   <input v-model="caseIndex" type="radio" name="scenario" :value="index">
                   <span><strong>{{ item.label }}</strong><small>{{ item.help }}</small></span>
                 </label>
               </fieldset>
               <details class="topup-next-key">
-                <summary>Ключ новой заявки</summary>
-                <label for="topup-key" class="visually-hidden">Idempotency-Key</label>
+                <summary>{{ topUpText.newKey }}</summary>
+                <label for="topup-key" class="visually-hidden">{{ topUpText.keyHeader }}</label>
                 <input id="topup-key" class="code" :value="key" readonly>
               </details>
-              <button class="primary">{{ lab ? 'Запустить кейс' : 'Создать пополнение' }}</button>
+              <button class="primary">{{ lab ? topUpText.run : topUpText.create }}</button>
             </fieldset>
             <p class="form-help" role="status">{{ result }}</p>
           </form>
         </section>
 
         <section aria-labelledby="topup-detail-title">
-          <h2 id="topup-detail-title">Ход пополнения</h2>
-          <p v-if="!ready" class="muted" role="status">Выберите покупателя.</p>
-          <p v-else-if="!selectedId" class="muted" role="status">Создайте пополнение или выберите его в журнале.</p>
-          <p v-else-if="!uuid.test(selectedId)" class="errorlist" role="alert">Заявка не найдена.</p>
-          <p v-else-if="!detail && !detailPoll.error.value" class="muted" role="status">Загрузка заявки…</p>
+          <h2 id="topup-detail-title">{{ common.topUpFlow }}</h2>
+          <p v-if="!ready" class="muted" role="status">{{ topUpText.selectBuyer }}</p>
+          <p v-else-if="!selectedId" class="muted" role="status">{{ topUpText.selectOrder }}</p>
+          <p v-else-if="!uuid.test(selectedId)" class="errorlist" role="alert">{{ errors.missingTopUp }}</p>
+          <p v-else-if="!detail && !detailPoll.error.value" class="muted" role="status">{{ topUpText.loadingOrder }}</p>
           <p v-if="detailPoll.error.value" class="errorlist" role="status">{{ detailPoll.error.value }}</p>
           <template v-if="detail">
             <div class="topup-detail-heading">
@@ -299,23 +305,23 @@ async function replay(conflict) {
               <span class="topup-state" :data-state="detail.state" role="status">{{ detail.state_label }}</span>
             </div>
             <dl class="account topup-identifiers">
-              <dt>Провайдер</dt><dd>{{ providerLabel(detail) }}</dd>
+              <dt>{{ common.provider }}</dt><dd>{{ providerLabel(detail) }}</dd>
               <template v-if="detail.provider_reference">
-                <dt>ID {{ detail.provider_name }}</dt><dd class="code">{{ detail.provider_reference }}</dd>
+                <dt>{{ common.id }} {{ detail.provider_name }}</dt><dd class="code">{{ detail.provider_reference }}</dd>
               </template>
               <template v-if="detail.provider_status">
-                <dt>Статус {{ detail.provider_name }}</dt><dd class="code">{{ detail.provider_status }}</dd>
+                <dt>{{ common.status }} {{ detail.provider_name }}</dt><dd class="code">{{ detail.provider_status }}</dd>
               </template>
-              <dt>Сценарий</dt><dd>{{ scenarioLabel(detail) }}</dd>
-              <dt>UUID</dt><dd class="code">{{ detail.id }}</dd>
-              <dt>Ключ запроса</dt><dd class="code">{{ detail.key }}</dd>
+              <dt>{{ common.scenario }}</dt><dd>{{ scenarioLabel(detail) }}</dd>
+              <dt>{{ common.uuid }}</dt><dd class="code">{{ detail.id }}</dd>
+              <dt>{{ topUpText.key }}</dt><dd class="code">{{ detail.key }}</dd>
             </dl>
-            <button type="button" class="flow-open" @click="openFlow(detail.id)">Схема пополнения</button>
+            <button type="button" class="flow-open" @click="openFlow(detail.id)">{{ topUpText.diagram }}</button>
             <CryptoInvoice v-if="detail.crypto_invoice" ref="wallet" :key="buyer + ':' + detail.id"
               :invoice="detail.crypto_invoice" :payment-id="detail.id" :buyer-id="buyer" :lab="lab"
               :networks="options.crypto_networks" :network-labels="options.crypto_network_labels" @refresh="refresh" />
             <p v-if="lab && labResult" class="topup-run-result" role="status">{{ labResult }}</p>
-            <ol class="topup-timeline" aria-label="Хронология пополнения">
+            <ol class="topup-timeline" :aria-label="topUpText.timeline">
               <li v-for="(step, index) in detail.history" :key="index">
                 <strong>{{ step.label || options.steps[step.kind] }}</strong>
                 <time :datetime="step.created">{{ time(step.created) }}</time>
@@ -324,10 +330,10 @@ async function replay(conflict) {
             </ol>
             <p v-if="!detail.history.length" class="muted form-help">{{ detail.reason }}</p>
             <div class="topup-replay">
-              <h3>Проверка идемпотентности</h3>
+              <h3>{{ topUpText.idempotency }}</h3>
               <div class="topup-actions">
-                <button type="button" :disabled="posting" @click="replay(false)">Повторить запрос</button>
-                <button type="button" :disabled="posting" @click="replay(true)">Проверить конфликт</button>
+                <button type="button" :disabled="posting" @click="replay(false)">{{ topUpText.replay }}</button>
+                <button type="button" :disabled="posting" @click="replay(true)">{{ topUpText.checkConflict }}</button>
               </div>
               <p class="form-help" role="status">{{ replayResult }}</p>
             </div>
@@ -336,17 +342,17 @@ async function replay(conflict) {
       </div>
 
       <section class="list" aria-labelledby="topup-journal-title">
-        <h2 id="topup-journal-title">Журнал пополнений</h2>
-        <p v-if="!ready" class="muted form-help" role="status">Выберите покупателя.</p>
+        <h2 id="topup-journal-title">{{ topUpText.journal }}</h2>
+        <p v-if="!ready" class="muted form-help" role="status">{{ topUpText.selectBuyer }}</p>
         <p v-else-if="journal.error.value" class="errorlist form-help" role="status">{{ journal.error.value }}</p>
-        <p v-else-if="!rows.length" class="muted form-help" role="status">{{ journalLoaded ? 'Пополнений пока нет.' : 'Загрузка журнала…' }}</p>
+        <p v-else-if="!rows.length" class="muted form-help" role="status">{{ journalLoaded ? topUpText.empty : topUpText.loadingJournal }}</p>
         <div v-if="rows.length" class="scroll">
           <table id="topup-journal" aria-labelledby="topup-journal-title">
-            <thead><tr><th scope="col">Заявка</th><th scope="col">Дата</th><th scope="col">Сумма</th><th scope="col">Провайдер</th><th scope="col">Сценарий</th><th scope="col">Статус</th></tr></thead>
+            <thead><tr><th scope="col">{{ topUpText.order }}</th><th scope="col">{{ topUpText.date }}</th><th scope="col">{{ common.amount }}</th><th scope="col">{{ common.provider }}</th><th scope="col">{{ common.scenario }}</th><th scope="col">{{ common.status }}</th></tr></thead>
             <tbody>
               <tr v-for="item in rows" :key="item.id">
-                <td><button type="button" :title="item.id" :aria-label="'Заявка ' + item.id" :aria-pressed="item.id === selectedId" @click="selectItem(item.id)">{{ shortId(item.id) }}</button>
-                  <button class="flow-open" :aria-label="'Ход пополнения ' + item.id" @click="selectItem(item.id); openFlow(item.id)">Ход</button></td>
+                <td><button type="button" :title="item.id" :aria-label="topUpText.order + ' ' + item.id" :aria-pressed="item.id === selectedId" @click="selectItem(item.id)">{{ shortId(item.id) }}</button>
+                  <button class="flow-open" :aria-label="common.topUpFlow + ' ' + item.id" @click="selectItem(item.id); openFlow(item.id)">{{ common.flow }}</button></td>
                 <td>{{ dateTime(item.created) }}</td><td>{{ money(item.amount, item.currency) }}</td>
                 <td>{{ providerLabel(item) }}</td><td>{{ scenarioLabel(item) }}</td>
                 <td><span class="topup-state" :data-state="item.state">{{ item.state_label }}</span></td>

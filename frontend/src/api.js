@@ -1,17 +1,13 @@
 import { shallowRef } from 'vue'
+import { HttpStatus } from './codes.js'
+import { Action, Service } from './flowCodes.js'
+import { errors, httpErrors } from './messages/errors.js'
 
 export class ApiError extends Error {
   constructor(response, data) {
-    const errors = data?.errors || data
-    const messages = errors && Object.values(errors).filter(Array.isArray).flat()
-    const fallback = {
-      400: 'Проверьте введённые данные.',
-      403: 'Доступ запрещён.',
-      404: 'Запись или страница не найдена.',
-      429: 'Слишком много запросов. Повторите позже.',
-      503: 'Сервис временно недоступен.',
-    }
-    super(data?.detail || messages?.join(' ') || fallback[response.status] || 'Не удалось выполнить запрос.')
+    const fields = data?.errors || data
+    const messages = fields && Object.values(fields).filter(Array.isArray).flat()
+    super(data?.detail || messages?.join(' ') || httpErrors[response.status] || errors.request)
     this.status = response.status
     this.data = data
     this.retryAfter = Number(response.headers.get('Retry-After')) || 0
@@ -62,19 +58,19 @@ export async function request(path, { body, key, signal, keepalive } = {}) {
     response = await fetch(path, options)
   } catch (error) {
     if (signal?.aborted) throw error
-    throw new Error('Не удалось связаться со стендом.')
+    throw new Error(errors.network)
   }
   const data = response.headers.get('Content-Type')?.includes('application/json') ? await response.json() : null
   const limit = response.headers.get('X-Lab-Limit')
   if (!signal?.aborted && (limit || data?.cache?.result)) {
-    const name = limit ? 'limit' : 'cache'
+    const name = limit ? Action.LIMIT : Action.CACHE
     panelActivity.value = { ...panelActivity.value, [name]: {
-      id: name, created: new Date().toISOString(), source: 'web', target: 'redis', action: name,
+      id: name, created: new Date().toISOString(), source: Service.WEB, target: Service.REDIS, action: name,
       data: { ...(limit ? JSON.parse(limit) : data.cache), request_id: response.headers.get('X-Request-ID') },
     } }
   }
   if (!response.ok) {
-    if (response.status === 403 && session.value?.authenticated && path !== '/api/session/') {
+    if (response.status === HttpStatus.FORBIDDEN && session.value?.authenticated && path !== '/api/session/') {
       await loadSession().catch(() => {})
     }
     throw new ApiError(response, data)

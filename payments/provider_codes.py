@@ -18,6 +18,8 @@ TOPUP_PROVIDER_LABELS = {
     Provider.PAYPAL: "PayPal",
     Provider.CRYPTO: "Crypto",
 }
+ASSET_LABELS = {"USDT": "USDT", "BTC": "Bitcoin (BTC)", "ETH": "Ethereum (ETH)"}
+NETWORK_LABELS = {"bitcoin": "Bitcoin", "ethereum": "Ethereum", "tron": "Tron"}
 
 
 class ProviderAction(StrEnum):

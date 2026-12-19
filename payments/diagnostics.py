@@ -1,6 +1,7 @@
+from http import HTTPStatus
+
 import requests
 from django.conf import settings
-from http import HTTPStatus
 from pymongo import timeout
 from pymongo.errors import PyMongoError
 
@@ -19,7 +20,8 @@ def psp_record(payment_id):
         data = response.json()
         if data["payment_id"] != str(payment_id):
             return DiagnosticStatus.UNAVAILABLE, None
-        return DiagnosticStatus.AVAILABLE, {key: data[key] for key in ("amount", "currency", "scenario", "state", "posts", "debits")}
+        fields = ("amount", "currency", "scenario", "state", "posts", "debits")
+        return DiagnosticStatus.AVAILABLE, {key: data[key] for key in fields}
     except (requests.RequestException, ValueError, KeyError, TypeError):
         return DiagnosticStatus.UNAVAILABLE, None
 

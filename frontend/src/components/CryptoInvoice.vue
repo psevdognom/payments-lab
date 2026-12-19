@@ -1,6 +1,10 @@
 <script setup>
 import { computed, onMounted, onScopeDispose, ref } from 'vue'
 import { request, url } from '../api'
+import { InvoiceStatus, WalletEvent } from '../codes'
+import { common } from '../messages/common'
+import { errors } from '../messages/errors'
+import { invoiceStatuses, invoiceText } from '../messages/topups'
 
 const props = defineProps({
   invoice: { type: Object, required: true },
@@ -31,27 +35,20 @@ onScopeDispose(() => {
   clearInterval(timer)
 })
 
-const labels = {
-  creating: 'Готовим счёт…',
-  awaiting_transfer: 'Ожидаем перевод из тестового кошелька.',
-  confirming: 'Перевод обнаружен. Ожидаем подтверждения.',
-  confirmed: 'Перевод подтверждён.',
-  expired: 'Срок счёта истёк.',
-}
-const waiting = computed(() => props.invoice.status === 'awaiting_transfer')
+const waiting = computed(() => props.invoice.status === InvoiceStatus.AWAITING_TRANSFER)
 const remaining = computed(() => waiting.value ? Math.max(0, Math.ceil((Date.parse(props.invoice.expires_at) - now.value) / 1000)) : 0)
 const expiry = computed(() => remaining.value
-  ? 'До истечения ' + Math.floor(remaining.value / 60) + ':' + String(remaining.value % 60).padStart(2, '0')
-  : 'Срок счёта истёк. Ожидаем сверку.')
+  ? invoiceText.expiresIn(Math.floor(remaining.value / 60) + ':' + String(remaining.value % 60).padStart(2, '0'))
+  : invoiceText.checkingExpiry)
 const receipt = computed(() => props.invoice.transfer_id || transferId.value)
 
 async function copyAddress() {
   try {
     await navigator.clipboard.writeText(props.invoice.destination)
-    copyStatus.value = 'Тестовый адрес скопирован.'
+    copyStatus.value = invoiceText.copied
   } catch {
     address.value?.select()
-    copyStatus.value = 'Скопируйте выделенный адрес.'
+    copyStatus.value = invoiceText.copyManually
   }
 }
 
@@ -63,14 +60,14 @@ function openWallet() {
   walletStatus.value = ''
   wallet.value.showModal()
   dialogId = crypto.randomUUID()
-  recordWalletEvent('opened', dialogId)
+  recordWalletEvent(WalletEvent.OPENED, dialogId)
 }
 
 defineExpose({ openWallet, canOpen: computed(() => remaining.value && !receipt.value && !sending.value) })
 
 function walletClosed() {
   if (!dialogId) return
-  recordWalletEvent('closed', dialogId)
+  recordWalletEvent(WalletEvent.CLOSED, dialogId)
   dialogId = undefined
 }
 
@@ -85,7 +82,7 @@ function recordWalletEvent(kind, id) {
 async function sendTransfer() {
   if (sending.value || !waiting.value || receipt.value) return
   sending.value = true
-  walletStatus.value = 'Отправляем тестовый перевод…'
+  walletStatus.value = invoiceText.sending
   const body = {
     asset: asset.value, network: network.value, amount: amount.value, destination: props.invoice.destination,
   }
@@ -94,11 +91,11 @@ async function sendTransfer() {
     const { data } = await request(url(path, { buyer_id: props.buyerId }), { body, signal: controller.signal })
     if (controller.signal.aborted) return
     transferId.value = data.transfer_id
-    walletStatus.value = 'Перевод отправлен · ' + data.transfer_id
+    walletStatus.value = invoiceText.sent(data.transfer_id)
     emit('refresh')
   } catch (error) {
     if (!controller.signal.aborted) {
-      walletStatus.value = error.status ? error.message : 'Ответ потерян. Повторите перевод с теми же реквизитами.'
+      walletStatus.value = error.status ? error.message : errors.retryTransfer
     }
   } finally {
     sending.value = false
@@ -108,46 +105,46 @@ async function sendTransfer() {
 
 <template>
   <section class="crypto-invoice" aria-labelledby="crypto-invoice-title">
-    <h3 id="crypto-invoice-title">Учебный счёт · {{ invoice.asset }}</h3>
-    <p role="status">{{ labels[invoice.status] }}</p>
+    <h3 id="crypto-invoice-title">{{ invoiceText.heading }} · {{ invoice.asset }}</h3>
+    <p role="status">{{ invoiceStatuses[invoice.status] }}</p>
     <template v-if="invoice.destination">
       <dl class="account topup-identifiers">
-        <dt>К отправке</dt><dd>{{ invoice.amount }} {{ invoice.asset }}</dd>
-        <dt>Сеть</dt><dd>{{ networkLabels[invoice.network] }}</dd>
+        <dt>{{ invoiceText.amountDue }}</dt><dd>{{ invoice.amount }} {{ invoice.asset }}</dd>
+        <dt>{{ common.network }}</dt><dd>{{ networkLabels[invoice.network] }}</dd>
       </dl>
-      <label for="crypto-invoice-destination">Тестовый адрес</label>
+      <label for="crypto-invoice-destination">{{ invoiceText.address }}</label>
       <div class="crypto-copy">
         <input id="crypto-invoice-destination" ref="address" class="code" :value="invoice.destination" readonly>
-        <button type="button" @click="copyAddress">Копировать</button>
+        <button type="button" @click="copyAddress">{{ invoiceText.copy }}</button>
       </div>
       <p class="form-help" role="status">{{ copyStatus }}</p>
       <p v-if="waiting" class="form-help">{{ expiry }}</p>
-      <p class="form-help">Подтверждения {{ invoice.confirmations }} / {{ invoice.required_confirmations }}</p>
-      <p v-if="receipt" class="code">ID перевода {{ receipt }}</p>
-      <button v-if="remaining && !receipt" class="primary" type="button" :disabled="sending" @click="openWallet">Открыть тестовый кошелёк</button>
+      <p class="form-help">{{ invoiceText.confirmations }} {{ invoice.confirmations }} / {{ invoice.required_confirmations }}</p>
+      <p v-if="receipt" class="code">{{ invoiceText.transferId }} {{ receipt }}</p>
+      <button v-if="remaining && !receipt" class="primary" type="button" :disabled="sending" @click="openWallet">{{ common.openWallet }}</button>
     </template>
   </section>
   <dialog ref="wallet" class="mock-wallet" aria-labelledby="mock-wallet-title" @close="walletClosed">
-    <h2 id="mock-wallet-title">Тестовый кошелёк · {{ invoice.asset }}</h2>
+    <h2 id="mock-wallet-title">{{ invoiceText.wallet }} · {{ invoice.asset }}</h2>
     <form @submit.prevent="sendTransfer">
-      <label for="wallet-destination">Тестовый адрес</label>
+      <label for="wallet-destination">{{ invoiceText.address }}</label>
       <input id="wallet-destination" class="code" :value="invoice.destination" readonly>
       <div class="pair">
         <div>
-          <label for="wallet-asset">Актив</label>
+          <label for="wallet-asset">{{ invoiceText.asset }}</label>
           <select id="wallet-asset" v-model="asset" :disabled="!lab || sending"><option v-for="(_, item) in networks" :key="item">{{ item }}</option></select>
         </div>
         <div>
-          <label for="wallet-network">Сеть</label>
+          <label for="wallet-network">{{ common.network }}</label>
           <select id="wallet-network" v-model="network" :disabled="!lab || sending"><option v-for="(label, code) in networkLabels" :key="code" :value="code">{{ label }}</option></select>
         </div>
       </div>
-      <label for="wallet-amount">Сумма</label>
+      <label for="wallet-amount">{{ common.amount }}</label>
       <input id="wallet-amount" v-model="amount" type="text" inputmode="decimal" maxlength="48" required :readonly="!lab || sending">
       <p class="form-help" role="status">{{ walletStatus }}</p>
       <div class="topup-actions">
-        <button class="primary" :disabled="sending || Boolean(receipt) || !waiting">Отправить тестовый перевод</button>
-        <button type="button" @click="wallet.close()">Закрыть</button>
+        <button class="primary" :disabled="sending || Boolean(receipt) || !waiting">{{ invoiceText.send }}</button>
+        <button type="button" @click="wallet.close()">{{ invoiceText.close }}</button>
       </div>
     </form>
   </dialog>

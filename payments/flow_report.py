@@ -35,8 +35,11 @@ def psp_events(kind, identifier, cursor):
             created = datetime.fromisoformat(row["created"]).astimezone(UTC)
             events.append(dict(id=f'psp-{row["id"]}', created=created, source=source, target=target,
                                action=action, outcome=row["outcome"], data=flow.safe_data(row["data"])))
-        pending = [dict(kind=PendingKind.WEBHOOK, source=Node.PSP, target=Node.WEB, event_id=item["event_id"], remaining=item["remaining"],
-                        due=datetime.fromtimestamp(item["due"], UTC)) for item in body["callbacks"]]
+        pending = [
+            dict(kind=PendingKind.WEBHOOK, source=Node.PSP, target=Node.WEB, event_id=item["event_id"],
+                 remaining=item["remaining"], due=datetime.fromtimestamp(item["due"], UTC))
+            for item in body["callbacks"]
+        ]
         return events, pending, body["events"][-1]["id"] if events else cursor, True
     except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError, OverflowError, OSError):
         return [], [], cursor, False
@@ -64,7 +67,10 @@ def pending_jobs(operation, payment, now):
     latest = {}
     observations = operation.flow_events.filter(
         data__job_id__in=[job.pk for job in jobs],
-        action__in=[Action.RECOVERY, Action.PUBLISHED, Action.RECEIVED, Action.PUBLISH_FAILED, Action.JOB_FAILED, Action.BROKER_WAIT, Action.EXPORTING],
+        action__in=[
+            Action.RECOVERY, Action.PUBLISHED, Action.RECEIVED, Action.PUBLISH_FAILED,
+            Action.JOB_FAILED, Action.BROKER_WAIT, Action.EXPORTING,
+        ],
     ).order_by("created", "pk").values_list("action", "data")
     for action, data in observations:
         latest[data["job_id"], data.get("generation", 0)] = action
@@ -76,8 +82,11 @@ def pending_jobs(operation, payment, now):
             stage = Action.SCHEDULED
         worker = flow.worker_for(job)
         source, target = {
-            Action.PUBLISHED: (Node.RABBIT, worker), Action.RECEIVED: (worker, worker), Action.EXPORTING: (Node.AUDIT, Node.MONGO),
-            Action.BROKER_WAIT: (Node.RELAY, Node.RABBIT), Action.PUBLISH_FAILED: (Node.RELAY, Node.RABBIT),
+            Action.PUBLISHED: (Node.RABBIT, worker),
+            Action.RECEIVED: (worker, worker),
+            Action.EXPORTING: (Node.AUDIT, Node.MONGO),
+            Action.BROKER_WAIT: (Node.RELAY, Node.RABBIT),
+            Action.PUBLISH_FAILED: (Node.RELAY, Node.RABBIT),
         }.get(stage, (Node.POSTGRES, Node.RELAY))
         pending.append(dict(job_id=job.pk, generation=job.generation, kind=job.kind, source=source, target=target,
                             stage=stage, due=due, entry_id=job.entry_id))
@@ -107,7 +116,8 @@ def report(operation, cursor):
     now = timezone.now()
     pending = pending_jobs(operation, payment, now)
     if operation.state not in TERMINAL:
-        last_call = operation.flow_events.filter(action__in=[Action.PSP_REQUEST, Action.PSP_RESULT]).order_by("-created").first()
+        calls = operation.flow_events.filter(action__in=[Action.PSP_REQUEST, Action.PSP_RESULT])
+        last_call = calls.order_by("-created").first()
         if last_call and last_call.action == Action.PSP_REQUEST and (now - last_call.created).total_seconds() < 3:
             pending.insert(0, dict(kind=PendingKind.PSP, method=last_call.data["method"], route=last_call.data["route"],
                                    source=last_call.source, target=Node.PSP))

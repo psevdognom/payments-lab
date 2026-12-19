@@ -165,6 +165,21 @@ docker compose exec -e DJANGO_SUPERUSER_PASSWORD=payments-lab-demo web python ma
 | `mock_psp/server.py` | Отдельный HTTP-сервис с реестром SQLite, сохранением событий и доставкой подписанных webhook |
 | `payments/tests/test_flow.py`, `payments/management/commands/smoke.py` | Детерминированные проверки и эксперимент на настоящих сервисах |
 
+### Где менять статусы и тексты
+
+| Что меняется | Файлы |
+|---|---|
+| Состояния платежей и пополнений, сценарии, роли и подписи в Django | `payments/statuses.py` |
+| Коды и названия провайдеров, статусы счетов, результаты запросов к PSP | `payments/provider_codes.py` |
+| Действия и результаты на схеме операции | `payments/flow_codes.py`, `frontend/src/flowCodes.js` |
+| Ошибки API и исключения, подписи форм и причины переходов | `payments/errors.py`, `payments/messages.py` |
+| Справка и вывод команд Django, сообщения журналов | `payments/management/messages.py`, `infrastructure/messages.py` |
+| Значения API, которые проверяет интерфейс | `frontend/src/codes.js` |
+| Тексты интерфейса и пояснения на схеме | `frontend/src/messages/`, `frontend/src/flowLabels.js` |
+| Сообщения настройки мониторинга | `monitoring/messages.mjs`, `monitoring/messages.sh` |
+
+Для изменения подписи статуса сохраните его код. Например, у `State.SUCCEEDED` код `succeeded` хранится в базе и передаётся через API, а подпись «Оплачен» видит пользователь. Изменения текста причин применяются к новым записям истории. Существующие записи сохраняют исходный текст.
+
 ### Контракт API
 
 | Метод и путь | Результат |
@@ -317,6 +332,7 @@ Docker собирает интерфейс Vue при сборке образа 
 ```sh
 cd frontend
 npm ci
+npm test
 npm run build
 ```
 

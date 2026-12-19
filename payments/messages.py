@@ -4,6 +4,12 @@ from .statuses import BrokerFault, Scenario, TopUpStepKind
 
 
 class Labels:
+    PAYMENTS = "Payments"
+    DETAIL = "Detail"
+    RECONCILE = "Reconcile"
+    WEBHOOK = "Webhook"
+    PAYMENT_KEY_SCOPE = "buyer + merchant + key"
+    TOPUP_KEY_SCOPE = "buyer + key"
     DIAGNOSTICS = "Диагностика"
     OPEN_DIAGNOSTICS = "Открыть диагностику платежа"
     DISPLAY_NAME = "Отображаемое имя"

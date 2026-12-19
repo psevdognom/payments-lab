@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
-: "${ELASTIC_PASSWORD:?Run sh monitoring/init-env.sh}"
-: "${KIBANA_SYSTEM_PASSWORD:?Run sh monitoring/init-env.sh}"
-: "${ELASTIC_WRITER_PASSWORD:?Run sh monitoring/init-env.sh}"
+source "$(dirname "$0")/messages.sh"
+: "${ELASTIC_PASSWORD:?$setup_required}"
+: "${KIBANA_SYSTEM_PASSWORD:?$setup_required}"
+: "${ELASTIC_WRITER_PASSWORD:?$setup_required}"
 
 es() {
     curl -fsS -u "elastic:$ELASTIC_PASSWORD" -H 'Content-Type: application/json' "$@"
@@ -23,4 +24,4 @@ es -X PUT "$endpoint/_ilm/policy/payments-lab-retention" -d '{
   }}
 }'
 es -X PUT "$endpoint/_index_template/payments-lab-logs" --data-binary @/setup/logs-template.json
-printf '\nElasticsearch logging and metrics policies configured.\n'
+printf '\n%s\n' "$policies_configured"

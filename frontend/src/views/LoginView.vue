@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { loadSession, request, url } from '../api'
+import { loginText } from '../messages/common'
 
 const route = useRoute()
 const router = useRouter()
@@ -37,14 +38,14 @@ async function login() {
 </script>
 
 <template>
-  <h1>Вход в личный кабинет</h1>
+  <h1>{{ loginText.heading }}</h1>
   <section class="narrow">
     <form @submit.prevent="login">
-      <label for="username">Имя пользователя</label>
+      <label for="username">{{ loginText.username }}</label>
       <input id="username" v-model="username" autocomplete="username" required>
-      <label for="password">Пароль</label>
+      <label for="password">{{ loginText.password }}</label>
       <input id="password" v-model="password" type="password" autocomplete="current-password" required>
-      <button class="primary" :disabled="pending">Войти</button>
+      <button class="primary" :disabled="pending">{{ loginText.submit }}</button>
       <p v-if="error" class="errorlist" role="alert">{{ error }}</p>
     </form>
   </section>

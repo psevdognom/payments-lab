@@ -11,8 +11,8 @@ from infrastructure.observability import log_event
 from . import balances, crypto, flow
 from .crypto_gateway import CryptoResult
 from .errors import Errors
-from .messages import TopUpText
 from .flow_codes import Action, FlowOutcome, Node
+from .messages import TopUpText
 from .models import BrokerFault, CryptoInvoice, Job, Scenario, TopUp, TopUpState, TopUpStep
 from .provider_codes import DEFAULT_TOPUP_PROVIDER, InvoiceStatus, Outcome, Provider
 from .services import Conflict
@@ -124,7 +124,8 @@ def _record_crypto_progress(invoice, snapshot, *, expired):
 def finish(job_id, generation, result):
     job = Job.objects.select_for_update().get(pk=job_id)
     if job.done or job.generation != generation:
-        flow.record({"topup_id": job.topup_id}, Node.WORKER, Node.POSTGRES, Action.STALE, FlowOutcome.SKIP, generation=generation)
+        flow.record({"topup_id": job.topup_id}, Node.WORKER, Node.POSTGRES, Action.STALE, FlowOutcome.SKIP,
+                    generation=generation)
         log_event(log, logging.DEBUG, *Events.TOPUP_RESULT_STALE,
                   topup_id=str(job.topup_id), job_id=job.pk, generation=generation)
         return
@@ -140,7 +141,7 @@ def finish(job_id, generation, result):
     if result.provider_status:
         topup.provider_status = result.provider_status
     verified = invoice is None or (snapshot and snapshot.status == InvoiceStatus.CONFIRMED)
-    if job.kind == JobKind.VERIFY and result.outcome == TopUpState.SUCCEEDED and verified:
+    if job.kind == JobKind.VERIFY and result.outcome == Outcome.SUCCEEDED and verified:
         try:
             balances.fund(topup.buyer, topup.currency, topup.amount)
         except balances.BalanceLimitExceeded:
@@ -149,9 +150,9 @@ def finish(job_id, generation, result):
                       topup_id=str(topup.pk), job_id=job.pk, generation=generation)
         else:
             topup.state = TopUpState.SUCCEEDED
-    elif job.kind == JobKind.VERIFY and result.outcome == TopUpState.DECLINED:
+    elif job.kind == JobKind.VERIFY and result.outcome == Outcome.DECLINED:
         topup.state = TopUpState.DECLINED
-    elif job.kind == JobKind.VERIFY and invoice and snapshot and result.outcome == TopUpState.EXPIRED:
+    elif job.kind == JobKind.VERIFY and invoice and snapshot and result.outcome == Outcome.EXPIRED:
         topup.state = TopUpState.EXPIRED
 
     topup.save(update_fields=["state", "reason", "provider_reference", "provider_status"])

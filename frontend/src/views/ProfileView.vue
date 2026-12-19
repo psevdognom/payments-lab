@@ -1,6 +1,7 @@
 <script setup>
 import { onMounted, onScopeDispose, ref } from 'vue'
 import { request, session } from '../api'
+import { titles, profileText } from '../messages/common'
 
 const account = ref()
 const name = ref('')
@@ -44,21 +45,21 @@ async function save() {
 </script>
 
 <template>
-  <h1>Профиль</h1>
+  <h1>{{ titles.profile }}</h1>
   <section class="narrow">
     <template v-if="account">
       <dl class="account">
-        <dt>Имя для входа</dt><dd>{{ account.username }}</dd>
-        <dt>Роль</dt><dd>{{ account.role_label }}</dd>
+        <dt>{{ profileText.username }}</dt><dd>{{ account.username }}</dd>
+        <dt>{{ profileText.role }}</dt><dd>{{ account.role_label }}</dd>
       </dl>
       <form @submit.prevent="save">
-        <label for="display-name">Отображаемое имя</label>
+        <label for="display-name">{{ profileText.displayName }}</label>
         <input id="display-name" v-model="name" maxlength="100" required @input="saved = false">
-        <button class="primary" :disabled="pending">Сохранить</button>
+        <button class="primary" :disabled="pending">{{ profileText.save }}</button>
       </form>
-      <p v-if="saved" role="status">Отображаемое имя сохранено.</p>
+      <p v-if="saved" role="status">{{ profileText.saved }}</p>
     </template>
-    <p v-else-if="!error" role="status">Загрузка профиля…</p>
+    <p v-else-if="!error" role="status">{{ profileText.loading }}</p>
     <p v-if="error" class="errorlist" role="alert">{{ error }}</p>
   </section>
 </template>

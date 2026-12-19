@@ -7,6 +7,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from mock_psp import server
+from payments.provider_codes import LedgerState
 
 
 class ProviderLedger(TestCase):
@@ -39,6 +40,6 @@ class ProviderLedger(TestCase):
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             outcomes = list(pool.map(lambda _: debit(), range(2)))
-        self.assertTrue(all(row["state"] == "succeeded" for row in outcomes))
+        self.assertTrue(all(row["state"] == LedgerState.SUCCEEDED for row in outcomes))
         record = server.lookup(self.payment_id)[1]
         self.assertEqual((record["posts"], record["debits"]), (2, 1))

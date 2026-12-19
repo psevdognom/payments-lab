@@ -1,3 +1,5 @@
+import { dashboardText, httpError } from './messages.mjs';
+
 const url = 'http://kibana:5601';
 const headers = {
     Authorization: `Basic ${Buffer.from(`elastic:${process.env.ELASTIC_PASSWORD}`).toString('base64')}`,
@@ -8,7 +10,7 @@ const headers = {
 async function post(path, body) {
     const response = await fetch(url + path, { method: 'POST', headers, body: JSON.stringify(body) });
     if (!response.ok) {
-        throw new Error(`${path} returned HTTP ${response.status}: ${await response.text()}`);
+        throw new Error(httpError(path, response.status, await response.text()));
     }
     return response.json();
 }
@@ -46,7 +48,7 @@ function breakdown(id, title, field) {
 
 await post('/api/data_views/data_view', {
     override: true,
-    data_view: { id: dataView, name: 'Payments Lab logs', title: 'logs-payments-lab', timeFieldName: '@timestamp' },
+    data_view: { id: dataView, name: dashboardText.title, title: 'logs-payments-lab', timeFieldName: '@timestamp' },
 });
 
 const logs = {
@@ -54,7 +56,7 @@ const logs = {
     type: 'search',
     references,
     attributes: {
-        title: 'Payment and top-up events',
+        title: dashboardText.events,
         description: '',
         columns: ['service.name', 'log.level', 'event.action', 'payment_id', 'topup_id', 'message'],
         sort: [['@timestamp', 'desc']],
@@ -62,16 +64,16 @@ const logs = {
     },
 };
 const panels = [
-    breakdown('payments-log-services', 'Events by service', 'service.name'),
-    breakdown('payments-log-levels', 'Events by severity', 'log.level'),
+    breakdown('payments-log-services', dashboardText.services, 'service.name'),
+    breakdown('payments-log-levels', dashboardText.levels, 'log.level'),
     logs,
 ];
 const dashboard = {
     id: 'payments-lab-observability',
     type: 'dashboard',
     attributes: {
-        title: 'Payments Lab logs',
-        description: 'Filter events by service, severity, payment ID or top-up ID.',
+        title: dashboardText.title,
+        description: dashboardText.description,
         timeRestore: false,
         optionsJSON: JSON.stringify({ useMargins: true, hidePanelTitles: false }),
         kibanaSavedObjectMeta: { searchSourceJSON: '{"query":{"language":"kuery","query":""},"filter":[]}' },
@@ -96,4 +98,4 @@ const failures = result.saved_objects.filter(({ error }) => error);
 if (failures.length) {
     throw new Error(JSON.stringify(failures));
 }
-console.log('Payments Lab logs dashboard configured.');
+console.log(dashboardText.configured);

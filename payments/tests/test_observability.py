@@ -10,6 +10,8 @@ from sentry_sdk.transport import Transport
 
 from infrastructure.observability import JsonFormatter, init_sentry, log_event, logging_config
 
+SENSITIVE_VALUE = "fake-secret"
+
 
 class MemoryTransport(Transport):
     def __init__(self):
@@ -38,13 +40,13 @@ class ObservabilityTests(SimpleTestCase):
             logger.addHandler(handler)
             init_sentry("audit", transport=transport)
             try:
-                log_event(logger, logging.DEBUG, "job_skipped", "Duplicate job", job_id=2, token="fake-secret")
+                log_event(logger, logging.DEBUG, "job_skipped", "Duplicate job", job_id=2, token=SENSITIVE_VALUE)
                 try:
-                    raise RuntimeError("fake-secret")
+                    raise RuntimeError(SENSITIVE_VALUE)
                 except RuntimeError as error:
                     log_event(logger, logging.ERROR, "job_failed", "Job failed", exc_info=True, job_id=2)
                     sentry_sdk.capture_exception(error)
-                logger.warning("fake-secret")
+                logger.warning(SENSITIVE_VALUE)
                 sentry_sdk.flush(timeout=5)
             finally:
                 sentry_sdk.get_client().close()
@@ -58,20 +60,20 @@ class ObservabilityTests(SimpleTestCase):
         self.assertEqual(console[0]["log"]["level"], "error")
         self.assertEqual(console[0]["service"]["name"], "audit")
         self.assertEqual(console[0]["error_type"], "RuntimeError")
-        self.assertNotIn("fake-secret", stream.getvalue())
+        self.assertNotIn(SENSITIVE_VALUE, stream.getvalue())
 
         items = [item for envelope in transport.envelopes for item in envelope.items]
         sent_logs = [row for item in items if item.type == "log" for row in json.loads(item.get_bytes())["items"]]
         self.assertCountEqual([entry["level"] for entry in sent_logs], ["debug", "error"])
         self.assertTrue(all(entry["attributes"]["service.name"]["value"] == "audit" for entry in sent_logs))
         self.assertEqual(sum(item.type == "event" for item in items), 1)
-        self.assertNotIn(b"fake-secret", b"".join(item.get_bytes() for item in items))
+        self.assertNotIn(SENSITIVE_VALUE.encode(), b"".join(item.get_bytes() for item in items))
 
     def test_http_request_log_uses_route_and_ignores_query_and_headers(self):
         with self.assertLogs("config.middleware", level="DEBUG") as logs:
-            response = self.client.get("/health/?token=fake-secret", HTTP_AUTHORIZATION="fake-secret")
+            response = self.client.get(f"/health/?token={SENSITIVE_VALUE}", HTTP_AUTHORIZATION=SENSITIVE_VALUE)
         self.assertEqual(response.status_code, 200)
         record = logs.records[0]
         self.assertEqual(record.route, "/health/")
         self.assertEqual(record.request_id, response["X-Request-ID"])
-        self.assertNotIn("fake-secret", JsonFormatter("web").format(record))
+        self.assertNotIn(SENSITIVE_VALUE, JsonFormatter("web").format(record))

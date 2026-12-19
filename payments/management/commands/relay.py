@@ -112,8 +112,10 @@ def _publish_one(publish):
         job.save(update_fields=["publish_after"])
         flow.record(operation, Node.RELAY, Node.RABBIT, Action.BROKER_WAIT, FlowOutcome.WAIT, **fields,
                     delay_seconds=BROKER_RETRY_SECONDS, publish_after=job.publish_after.isoformat())
-        transaction.on_commit(partial(log_event, log, logging.WARNING, *Events.TOPUP_BROKER_RETRY_SCHEDULED, job_id=job.pk,
-                                      job_kind=job.kind, delay_seconds=BROKER_RETRY_SECONDS, **operation))
+        transaction.on_commit(partial(
+            log_event, log, logging.WARNING, *Events.TOPUP_BROKER_RETRY_SCHEDULED,
+            job_id=job.pk, job_kind=job.kind, delay_seconds=BROKER_RETRY_SECONDS, **operation,
+        ))
         return True
 
     flow.record(operation, Node.RELAY, Node.POSTGRES, Action.RELAY_READ, **fields)
@@ -131,7 +133,8 @@ def _publish_one(publish):
             kind=TopUpStep.Kind.BROKER_RETRY,
             reason=TopUpText.BROKER_RETRY,
         )
-        transaction.on_commit(partial(log_event, log, logging.INFO, *Events.TOPUP_BROKER_RETRY_CONFIRMED, job_id=job.pk, job_kind=job.kind, **operation))
+        transaction.on_commit(partial(log_event, log, logging.INFO, *Events.TOPUP_BROKER_RETRY_CONFIRMED,
+                                      job_id=job.pk, job_kind=job.kind, **operation))
     job.publish_after = timezone.now() + timedelta(seconds=20)
     job.save(update_fields=["publish_after"])
     return True

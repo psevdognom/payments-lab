@@ -69,6 +69,28 @@ class WalletActivityTests(PaymentFixtures):
         self.assertEqual(self.post_activity().status_code, 202)
         self.assertEqual(WalletActivity.objects.count(), 2)
 
+    def test_transfer_amount_errors_keep_the_field_and_asset_precision(self):
+        payload = {"asset": "USDT", "network": "ethereum", "destination": self.invoice.destination}
+        with patch("payments.views.crypto_gateway.send_transfer") as transfer:
+            for amount, message in (
+                (1, "Введите сумму десятичной строкой"),
+                ("one", "Введите сумму десятичной строкой"),
+                ("0.0000001", "Максимум 6 знаков после точки"),
+                ("0", "Сумма должна быть больше нуля"),
+            ):
+                with self.subTest(amount=amount):
+                    response = self.api.post(self.transfer_url, {**payload, "amount": amount}, format="json")
+                    self.assertEqual(response.status_code, 400)
+                    self.assertEqual(response.json(), {"amount": [message]})
+            transfer.assert_not_called()
+
+    def test_transfer_failure_includes_provider_name_and_stable_code(self):
+        payload = {"asset": "USDT", "network": "ethereum", "destination": self.invoice.destination, "amount": "1"}
+        with patch("payments.views.crypto_gateway.send_transfer", return_value=(409, "invoice_missing")):
+            response = self.api.post(self.transfer_url, payload, format="json")
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json(), {"code": "invoice_missing", "detail": "USDT · счёт не найден"})
+
     def test_transfer_results_are_recorded_without_changing_responses(self):
         balance = amounts(self.buyer, "USD")
         test_transfer_id = "lab-tx-" + uuid.uuid4().hex

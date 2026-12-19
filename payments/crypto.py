@@ -2,12 +2,12 @@ import re
 from uuid import UUID
 
 from .errors import Errors
+from .provider_codes import ASSET_LABELS as ASSET_LABELS
+from .provider_codes import NETWORK_LABELS as NETWORK_LABELS
 from .provider_codes import InvoiceStatus
 
 ASSET_DECIMALS = {"USDT": 6, "BTC": 8, "ETH": 18}
-ASSET_LABELS = {"USDT": "USDT", "BTC": "Bitcoin (BTC)", "ETH": "Ethereum (ETH)"}
 NETWORKS_BY_ASSET = {"USDT": ("ethereum", "tron"), "BTC": ("bitcoin",), "ETH": ("ethereum",)}
-NETWORK_LABELS = {"bitcoin": "Bitcoin", "ethereum": "Ethereum", "tron": "Tron"}
 REQUIRED_CONFIRMATIONS = {"bitcoin": 2, "ethereum": 3, "tron": 2}
 INVOICE_SECONDS = 120
 CONFIRMATION_SECONDS = 5

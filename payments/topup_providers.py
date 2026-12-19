@@ -159,8 +159,8 @@ class PayPal(CheckoutProvider):
             return data["id"], data["status"], Outcome.WAITING
         # A completed order can contain a declined capture.
         capture, = unit["payments"]["captures"]
-        require(data["status"] == PayPalStatus.COMPLETED and capture["amount"] == expected and capture["final_capture"] is True
-                and re.fullmatch("[A-Z0-9]{17}", capture["id"]))
+        require(data["status"] == PayPalStatus.COMPLETED and capture["amount"] == expected
+                and capture["final_capture"] is True and re.fullmatch("[A-Z0-9]{17}", capture["id"]))
         status = capture["status"]
         return data["id"], status, self.CAPTURE_OUTCOMES[status]
 

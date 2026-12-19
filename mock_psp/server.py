@@ -118,7 +118,8 @@ def submit_topup(topup_id, data):
                 return HTTPStatus.CONFLICT, {"error": MockErrors.KEY_CONFLICT}, False
             connection.execute("UPDATE topups SET posts=posts+1 WHERE topup_id=?", (topup_id,))
         result = dict(connection.execute("SELECT * FROM topups WHERE topup_id=?", (topup_id,)).fetchone())
-        return HTTPStatus.PAYMENT_REQUIRED if state == LedgerState.DECLINED else HTTPStatus.OK, result, row is None and data["scenario"] == Scenario.TIMEOUT
+        code = HTTPStatus.PAYMENT_REQUIRED if state == LedgerState.DECLINED else HTTPStatus.OK
+        return code, result, row is None and data["scenario"] == Scenario.TIMEOUT
 
 
 def lookup_topup(topup_id):
@@ -211,7 +212,8 @@ class Handler(BaseHTTPRequestHandler):
     def reply(self, code, payload, **operation):
         plain = isinstance(payload, str)
         body = (payload if plain else json.dumps(payload)).encode()
-        level = logging.WARNING if code >= HTTPStatus.INTERNAL_SERVER_ERROR or code in (HTTPStatus.BAD_REQUEST, HTTPStatus.CONFLICT, HTTPStatus.TOO_MANY_REQUESTS) else logging.INFO
+        warnings = (HTTPStatus.BAD_REQUEST, HTTPStatus.CONFLICT, HTTPStatus.TOO_MANY_REQUESTS)
+        level = logging.WARNING if code >= HTTPStatus.INTERNAL_SERVER_ERROR or code in warnings else logging.INFO
         log_event(log, level, *Events.PSP_HTTP_RESPONSE, status_code=code,
                   http_method=self.command, state=None if plain else payload.get("state"), **operation)
         try:
@@ -264,8 +266,10 @@ class Handler(BaseHTTPRequestHandler):
     def ledger_event(self, operation, identifier, code, payload, slow=False):
         if self.headers.get("X-Lab-Diagnostics") == "1":
             return
-        flow.record(LEDGER, operation, identifier, Action.LEDGER_READ if self.command == "GET" else Action.LEDGER_WRITE,
-                    FlowOutcome.ERROR if code >= HTTPStatus.BAD_REQUEST else FlowOutcome.OK, payload=payload, status_code=code, method=self.command)
+        action = Action.LEDGER_READ if self.command == "GET" else Action.LEDGER_WRITE
+        outcome = FlowOutcome.ERROR if code >= HTTPStatus.BAD_REQUEST else FlowOutcome.OK
+        flow.record(LEDGER, operation, identifier, action, outcome, payload=payload,
+                    status_code=code, method=self.command)
         if slow:
             flow.record(LEDGER, operation, identifier, Action.DELAYED, FlowOutcome.WAIT, delay_seconds=3)
 
@@ -321,8 +325,9 @@ class Handler(BaseHTTPRequestHandler):
                     topup_id = str(uuid.UUID(self.headers.get("X-External-Correlation-Id", "")))
                     with closing(connect()) as db, db:
                         code, payload = providers.quote(db, topup_id, data)
-                    self.ledger_event(Operation.TOPUPS, topup_id, code, {"provider": Provider.WISE, "provider_status": ProviderAction.QUOTE
-                                                               if code == HTTPStatus.OK else payload["error"]})
+                    status = ProviderAction.QUOTE if code == HTTPStatus.OK else payload["error"]
+                    self.ledger_event(Operation.TOPUPS, topup_id, code,
+                                      {"provider": Provider.WISE, "provider_status": status})
                     self.reply(code, payload, topup_id=topup_id, provider=Provider.WISE, route=WISE_QUOTES)
                     return
                 with closing(connect()) as db:

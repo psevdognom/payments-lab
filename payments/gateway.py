@@ -26,9 +26,11 @@ def _start_request(fields, method, route, **payload):
 
 
 def _log_request(started, *, status_code=None, error=None, **fields):
-    level = logging.WARNING if error or status_code == HTTPStatus.TOO_MANY_REQUESTS or (status_code and status_code >= HTTPStatus.INTERNAL_SERVER_ERROR) else logging.INFO
+    server_error = status_code is not None and status_code >= HTTPStatus.INTERNAL_SERVER_ERROR
+    level = logging.WARNING if error or status_code == HTTPStatus.TOO_MANY_REQUESTS or server_error else logging.INFO
+    failed = error is not None or (status_code is not None and status_code >= HTTPStatus.BAD_REQUEST)
     target = Node.WEB if fields["action"] == ProviderAction.TRANSFER else Node.WORKER
-    flow.record(fields, Node.PSP, target, Action.PSP_RESULT, FlowOutcome.ERROR if error or status_code >= HTTPStatus.BAD_REQUEST else FlowOutcome.OK,
+    flow.record(fields, Node.PSP, target, Action.PSP_RESULT, FlowOutcome.ERROR if failed else FlowOutcome.OK,
                 status_code=status_code, duration_ms=round((monotonic() - started) * 1000),
                 provider=fields.get("provider"), provider_reference=fields.get("provider_reference"),
                 kind=fields["action"], result=fields.get("outcome"), error_type=type(error).__name__ if error else None)

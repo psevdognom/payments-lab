@@ -2,6 +2,8 @@
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { loadSession, request, session } from './api'
+import { Role } from './codes'
+import { common, titles } from './messages/common'
 
 const router = useRouter()
 const route = useRoute()
@@ -34,19 +36,19 @@ async function logout() {
 
 <template>
   <header>
-    <strong>Payments Lab</strong>
-    <nav v-if="signedIn" aria-label="Основная навигация">
-      <RouterLink :to="{ name: 'panel' }">Платежи</RouterLink>
-      <RouterLink v-if="administrator" :to="{ name: 'topupLab' }">Тестирование пополнений</RouterLink>
-      <RouterLink v-else-if="account?.role === 'buyer'" :to="{ name: 'topups' }">Пополнения</RouterLink>
-      <RouterLink :to="{ name: 'statistics' }">Статистика</RouterLink>
-      <a v-if="administrator" href="/admin/">Админка Django</a>
-      <RouterLink v-else-if="account" :to="{ name: 'profile' }">Профиль</RouterLink>
+    <strong>{{ common.app }}</strong>
+    <nav v-if="signedIn" :aria-label="common.navigation">
+      <RouterLink :to="{ name: 'panel' }">{{ titles.panel }}</RouterLink>
+      <RouterLink v-if="administrator" :to="{ name: 'topupLab' }">{{ titles.topupLab }}</RouterLink>
+      <RouterLink v-else-if="account?.role === Role.BUYER" :to="{ name: 'topups' }">{{ titles.topups }}</RouterLink>
+      <RouterLink :to="{ name: 'statistics' }">{{ titles.statistics }}</RouterLink>
+      <a v-if="administrator" href="/admin/">{{ common.admin }}</a>
+      <RouterLink v-else-if="account" :to="{ name: 'profile' }">{{ titles.profile }}</RouterLink>
       <form @submit.prevent="logout">
-        <button :disabled="loggingOut">Выйти</button>
+        <button :disabled="loggingOut">{{ common.logout }}</button>
       </form>
     </nav>
-    <span v-else>Локальный стенд · Тестовые платежи</span>
+    <span v-else>{{ common.guest }}</span>
   </header>
   <main>
     <p v-if="error" role="alert" class="errorlist">{{ error }}</p>

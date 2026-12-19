@@ -23,6 +23,8 @@ from payments import balances, services
 from payments.gateway import Result
 from payments.management.commands.relay import publish_one
 from payments.models import AccountBalance, Entry, Job, Payment, Profile, Receipt, Role, State
+from payments.provider_codes import Outcome
+from payments.statuses import JobKind
 from payments.tasks import consume
 
 
@@ -67,7 +69,7 @@ class APIContracts(PaymentFixtures):
         self.assertEqual((again.status_code, again.data["id"]), (200, first.data["id"]))
         self.payload["amount"] += 1
         self.assertEqual(self.post().status_code, 409)
-        self.assertEqual(Job.objects.filter(kind="charge").count(), 1)
+        self.assertEqual(Job.objects.filter(kind=JobKind.CHARGE).count(), 1)
         self.assertEqual(amounts(self.buyer), (12500, 12500))
 
     def test_insufficient_funds_retry_and_replay_after_exhausting_balance(self):
@@ -119,7 +121,7 @@ class APIContracts(PaymentFixtures):
         self.assertTrue(response.data["can_create"])
         self.assertEqual(self.api.get("/api/payments/").data[0]["id"], str(payment.pk))
 
-    def hook(self, payment, event_id, state="succeeded", valid=True, age=0, amount=12500):
+    def hook(self, payment, event_id, state=State.SUCCEEDED, valid=True, age=0, amount=12500):
         body = json.dumps({"payment_id": str(payment.pk), "event_id": str(event_id),
                            "amount": amount, "currency": "RUB", "state": state}).encode()
         stamp = str(int(time.time()) - age)
@@ -140,7 +142,7 @@ class APIContracts(PaymentFixtures):
         self.assertFalse(self.hook(payment, event).data["duplicate"])
         self.assertTrue(self.hook(payment, event).data["duplicate"])
         with self.assertLogs("payments.flow", level="ERROR"):
-            self.assertEqual(self.hook(payment, uuid.uuid4(), state="declined").status_code, 409)
+            self.assertEqual(self.hook(payment, uuid.uuid4(), state=State.DECLINED).status_code, 409)
         self.assertFalse(self.hook(payment, uuid.uuid4()).data["duplicate"])
         self.assertEqual(Receipt.objects.get(pk=event).deliveries, 2)
         self.assertEqual(Receipt.objects.count(), 2)
@@ -229,15 +231,15 @@ class DurableFlow(PaymentFixtures):
 
     def test_crashed_worker_and_late_response(self):
         payment = self.order()
-        first, _ = services.claim(current(payment, "charge").pk)
-        recovery = current(payment, "check")
+        first, _ = services.claim(current(payment, JobKind.CHARGE).pk)
+        recovery = current(payment, JobKind.CHECK)
         self.assertIsNone(services.claim(recovery.pk))
         Job.objects.filter(pk=recovery.pk).update(due=timezone.now())
-        with patch("payments.gateway.contact", return_value=Result("succeeded", "Найдена операция")) as contact:
+        with patch("payments.gateway.contact", return_value=Result(Outcome.SUCCEEDED, "Найдена операция")) as contact:
             consume.run(recovery.pk)
             consume.run(recovery.pk)
         self.assertEqual(contact.call_count, 1)
-        services.finish(payment.pk, first.generation, "charge", Result("unknown", "Опоздавший ответ"))
+        services.finish(payment.pk, first.generation, JobKind.CHARGE, Result(Outcome.UNKNOWN, "Опоздавший ответ"))
         payment.refresh_from_db()
         self.assertEqual((payment.state, payment.charges, payment.checks), (State.SUCCEEDED, 1, 1))
         self.assertEqual(amounts(self.buyer), (12500, 0))
@@ -245,8 +247,8 @@ class DurableFlow(PaymentFixtures):
 
     def test_worker_cannot_change_declined_payment_to_succeeded(self):
         payment = self.order()
-        claimed, action = services.claim(current(payment, "charge").pk)
-        services.finish(payment.pk, claimed.generation, action, Result(State.DECLINED, "Отказ PSP"))
+        claimed, action = services.claim(current(payment, JobKind.CHARGE).pk)
+        services.finish(payment.pk, claimed.generation, action, Result(Outcome.DECLINED, "Отказ PSP"))
         payment.refresh_from_db()
         generation = payment.generation
         self.assertLess(claimed.generation, generation)
@@ -256,13 +258,13 @@ class DurableFlow(PaymentFixtures):
         for response_generation in (claimed.generation, generation):
             with self.subTest(generation=response_generation):
                 with self.assertLogs("payments.flow", level="ERROR") as logs, self.assertRaises(services.Conflict):
-                    services.finish(payment.pk, response_generation, action, Result(State.SUCCEEDED, "Успех PSP"))
+                    services.finish(payment.pk, response_generation, action, Result(Outcome.SUCCEEDED, "Успех PSP"))
                 record = logs.records[0]
                 self.assertEqual((record.payment_id, record.generation), (str(payment.pk), generation))
                 self.assertEqual((record.from_state, record.to_state), ("declined", "succeeded"))
 
         with self.assertNoLogs("payments.flow", level="ERROR"):
-            services.finish(payment.pk, claimed.generation, action, Result(State.DECLINED, "Повтор отказа PSP"))
+            services.finish(payment.pk, claimed.generation, action, Result(Outcome.DECLINED, "Повтор отказа PSP"))
         payment.refresh_from_db()
         self.assertEqual((payment.state, payment.generation), (State.DECLINED, generation))
         self.assertEqual(list(payment.entries.order_by("pk").values_list("state", flat=True)),
@@ -292,34 +294,34 @@ class DurableFlow(PaymentFixtures):
         payment.refresh_from_db()
         self.assertEqual(payment.state, State.PENDING)
         self.assertEqual(list(payment.entries.values_list("state", flat=True)), [State.PENDING])
-        self.assertEqual(Job.objects.filter(payment=payment, kind="audit").count(), 1)
+        self.assertEqual(Job.objects.filter(payment=payment, kind=JobKind.AUDIT).count(), 1)
 
     def test_rate_limit_respects_delay(self):
         payment = self.order()
-        with patch("payments.gateway.contact", return_value=Result("limited", "429", 15)):
-            consume.run(current(payment, "charge").pk)
-        self.assertGreater((current(payment, "charge").due-timezone.now()).total_seconds(), 14)
+        with patch("payments.gateway.contact", return_value=Result(Outcome.LIMITED, "429", 15)):
+            consume.run(current(payment, JobKind.CHARGE).pk)
+        self.assertGreater((current(payment, JobKind.CHARGE).due-timezone.now()).total_seconds(), 14)
 
     def test_retries_stop_and_manual_inspection_is_read_only(self):
         payment = self.order()
         for attempt in range(services.MAX_CHARGES):
-            job = current(payment, "charge")
+            job = current(payment, JobKind.CHARGE)
             Job.objects.filter(pk=job.pk).update(due=timezone.now())
-            with patch("payments.gateway.contact", return_value=Result("limited", "429")):
+            with patch("payments.gateway.contact", return_value=Result(Outcome.LIMITED, "429")):
                 consume.run(job.pk)
         payment.refresh_from_db()
         self.assertEqual(payment.state, State.REVIEW)
         services.reconcile(payment.pk)
-        with patch("payments.gateway.contact", return_value=Result("missing", "404")):
-            consume.run(current(payment, "inspect").pk)
+        with patch("payments.gateway.contact", return_value=Result(Outcome.MISSING, "404")):
+            consume.run(current(payment, JobKind.INSPECT).pk)
         payment.refresh_from_db()
         self.assertEqual((payment.state, payment.charges), (State.REVIEW, services.MAX_CHARGES))
-        self.assertFalse(Job.objects.filter(payment=payment, done=False, kind="charge").exists())
+        self.assertFalse(Job.objects.filter(payment=payment, done=False, kind=JobKind.CHARGE).exists())
         self.assertEqual(amounts(self.buyer), (12500, 12500))
 
     def test_audit_down_preserves_entry_for_redelivery(self):
         payment = self.order()
-        job = current(payment, "audit")
+        job = current(payment, JobKind.AUDIT)
         with patch("payments.tasks.audit_client", side_effect=OSError), self.assertRaises(OSError):
             consume.run(job.pk)
         job.refresh_from_db()
@@ -363,7 +365,7 @@ class ConcurrentPayments(TransactionTestCase):
         self.assertEqual(sorted([first[1], second[1]]), [False, True])
         self.assertEqual(amounts(self.buyer), (0, 12500))
         self.assertEqual(Payment.objects.count(), 1)
-        self.assertEqual(Job.objects.filter(kind="charge").count(), 1)
+        self.assertEqual(Job.objects.filter(kind=JobKind.CHARGE).count(), 1)
 
     def test_two_payments_cannot_reserve_the_same_funds(self):
         other_merchant = account("other-merchant", Role.MERCHANT)
@@ -384,11 +386,11 @@ class ConcurrentPayments(TransactionTestCase):
 
     def test_worker_and_webhook_settle_once(self):
         payment, _ = self.submit("order-1", self.merchant)
-        claimed, action = services.claim(current(payment, "charge").pk)
+        claimed, action = services.claim(current(payment, JobKind.CHARGE).pk)
         event = {"event_id": uuid.uuid4(), "payment_id": payment.pk, "amount": payment.amount,
                  "currency": payment.currency, "state": State.SUCCEEDED}
 
-        self.race(lambda: services.finish(payment.pk, claimed.generation, action, Result(State.SUCCEEDED, "PSP")),
+        self.race(lambda: services.finish(payment.pk, claimed.generation, action, Result(Outcome.SUCCEEDED, "PSP")),
                   lambda: services.accept_event(event))
         self.assertFalse(services.accept_event(event))
         self.assertEqual(amounts(self.buyer), (0, 0))

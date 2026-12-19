@@ -3,6 +3,8 @@ import { ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { request, session, url } from '../api'
 import { decimalMoney } from '../format'
+import { common, titles } from '../messages/common'
+import { statisticsText } from '../messages/reports'
 
 const route = useRoute()
 const router = useRouter()
@@ -38,29 +40,29 @@ function applyFilter() {
 </script>
 
 <template>
-  <h1>Статистика</h1>
+  <h1>{{ titles.statistics }}</h1>
   <form v-if="session.administrator" class="filter" @submit.prevent="applyFilter">
     <div>
-      <label for="profile-filter">Аккаунт</label>
+      <label for="profile-filter">{{ statisticsText.account }}</label>
       <select id="profile-filter" v-model="selected">
-        <option value="">Все аккаунты</option>
+        <option value="">{{ statisticsText.allAccounts }}</option>
         <option v-for="profile in profiles" :key="profile.id" :value="String(profile.id)">{{ profile.label }}</option>
       </select>
     </div>
-    <button>Показать</button>
+    <button>{{ statisticsText.apply }}</button>
   </form>
   <p v-if="error" class="errorlist" role="alert">{{ error }}</p>
-  <p v-else-if="!report" role="status">Загрузка статистики…</p>
+  <p v-else-if="!report" role="status">{{ statisticsText.loading }}</p>
   <template v-if="report">
-    <p class="muted">{{ report.selected_profile?.display_name || 'Все аккаунты' }} · за всё время</p>
+    <p class="muted">{{ report.selected_profile?.display_name || statisticsText.allAccounts }} · {{ statisticsText.allTime }}</p>
     <dl class="metrics">
-      <div><dt>Всего платежей</dt><dd>{{ report.total }}</dd></div>
-      <div><dt>Оплачено</dt><dd>{{ report.succeeded }}</dd></div>
-      <div><dt>Отклонено</dt><dd>{{ report.declined }}</dd></div>
-      <div><dt>Доля оплат среди завершённых</dt><dd>{{ report.success_rate == null ? '—' : percentage.format(report.success_rate) + '%' }}</dd></div>
+      <div><dt>{{ statisticsText.total }}</dt><dd>{{ report.total }}</dd></div>
+      <div><dt>{{ statisticsText.paid }}</dt><dd>{{ report.succeeded }}</dd></div>
+      <div><dt>{{ statisticsText.declined }}</dt><dd>{{ report.declined }}</dd></div>
+      <div><dt>{{ statisticsText.successRate }}</dt><dd>{{ report.success_rate == null ? '—' : percentage.format(report.success_rate) + '%' }}</dd></div>
     </dl>
     <div class="charts">
-      <section v-for="(rows, title) in { 'По статусам': report.states, 'По сценариям PSP': report.scenarios }" :key="title">
+      <section v-for="(rows, title) in { [statisticsText.states]: report.states, [statisticsText.scenarios]: report.scenarios }" :key="title">
         <h2>{{ title }}</h2>
         <table :aria-label="title">
           <tbody>
@@ -74,9 +76,9 @@ function applyFilter() {
       </section>
     </div>
     <section class="list">
-      <h2>Сумма успешных платежей</h2>
+      <h2>{{ statisticsText.amounts }}</h2>
       <table>
-        <thead><tr><th scope="col">Валюта</th><th scope="col">Сумма</th></tr></thead>
+        <thead><tr><th scope="col">{{ common.currency }}</th><th scope="col">{{ common.amount }}</th></tr></thead>
         <tbody v-for="(amount, currency) in report.amounts" :key="currency">
           <tr><th scope="row">{{ currency }}</th><td>{{ decimalMoney(amount) }}</td></tr>
         </tbody>

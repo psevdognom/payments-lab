@@ -40,8 +40,14 @@ class Command(BaseCommand):
         if options["timeout"] < 1:
             raise CommandError(CommandErrors.INVALID_TIMEOUT)
         try:
-            buyers = [self.account(f"demo-buyer-{i}", Role.BUYER, CommandText.DEMO_BUYER.format(number=i)) for i in range(1, 6)]
-            merchants = [self.account(f"demo-merchant-{i}", Role.MERCHANT, CommandText.DEMO_MERCHANT.format(number=i)) for i in range(1, 3)]
+            buyers = [
+                self.account(f"demo-buyer-{i}", Role.BUYER, CommandText.DEMO_BUYER.format(number=i))
+                for i in range(1, 6)
+            ]
+            merchants = [
+                self.account(f"demo-merchant-{i}", Role.MERCHANT, CommandText.DEMO_MERCHANT.format(number=i))
+                for i in range(1, 3)
+            ]
         except ValueError as error:
             raise CommandError(str(error)) from error
         self.activate_archive()
@@ -89,7 +95,8 @@ class Command(BaseCommand):
             while pending and time.monotonic() < deadline:
                 rows = Payment.objects.filter(pk__in=pending, state__in=services.FINAL).prefetch_related(
                     "receipt_set",
-                    Prefetch("job_set", queryset=Job.objects.filter(kind=JobKind.AUDIT, done=False), to_attr="pending_audit"),
+                    Prefetch("job_set", queryset=Job.objects.filter(kind=JobKind.AUDIT, done=False),
+                             to_attr="pending_audit"),
                 )
                 for payment in rows:
                     if time.monotonic() >= deadline:

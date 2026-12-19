@@ -38,7 +38,7 @@ from . import balances, crypto, crypto_gateway, diagnostics, flow, flow_report, 
 from .errors import ErrorCode, Errors
 from .flow_codes import Action, FlowOutcome, Idempotency, Node
 from .forms import ProfileForm, StatisticsFilter
-from .messages import TOPUP_BROKER_CASES, TOPUP_CASES, PaymentText, TopUpText
+from .messages import TOPUP_BROKER_CASES, TOPUP_CASES, Labels, PaymentText, TopUpText
 from .models import (
     AccountBalance, BrokerFault, CURRENCIES, Payment, Profile, Role, Scenario, State, TopUp, TopUpState, TopUpStep,
     WalletActivity,
@@ -391,7 +391,8 @@ def conflict_response(error, order, started):
         flow.record(operation, Node.CLIENT, Node.WEB, Action.REQUEST, at=started, method="POST", **detail)
         flow.record(operation, Node.WEB, Node.POSTGRES, Action.CONFLICT, FlowOutcome.ERROR, idempotency=Idempotency.CONFLICT,
                     changed_fields=", ".join(k for k, v in detail.items() if getattr(operation, k) != v))
-        flow.record(operation, Node.WEB, Node.CLIENT, Action.RESPONSE, FlowOutcome.ERROR, status_code=HTTPStatus.CONFLICT, state=operation.state)
+        flow.record(operation, Node.WEB, Node.CLIENT, Action.RESPONSE, FlowOutcome.ERROR,
+                    status_code=HTTPStatus.CONFLICT, state=operation.state)
     return Response(data, status=HTTPStatus.CONFLICT)
 
 
@@ -412,7 +413,7 @@ class TopUpFlowAPIView(SPAAPIView):
 
 @method_decorator(never_cache, name="dispatch")
 class PaymentsAPIView(APIView):
-    name = "Payments"
+    name = Labels.PAYMENTS
     http_method_names = ["get", "post", "options"]
     permission_classes = [HasPaymentAccess]
     throttle_classes = [MerchantThrottle]
@@ -560,7 +561,8 @@ class CryptoWalletAPIView(APIView):
         topup = self.get_topup(request, topup_id)
         invoice = getattr(topup, "crypto_invoice", None)
         if invoice is None or invoice.expires_at is None:
-            return Response({"code": ErrorCode.INVOICE_PENDING, "detail": Errors.INVOICE_PENDING}, status=HTTPStatus.CONFLICT)
+            return Response({"code": ErrorCode.INVOICE_PENDING, "detail": Errors.INVOICE_PENDING},
+                            status=HTTPStatus.CONFLICT)
         return self.handle_wallet_request(request, topup)
 
 
@@ -584,9 +586,9 @@ class SimulatedTransferAPIView(CryptoWalletAPIView):
             raise
         status, result = crypto_gateway.send_transfer(topup, form.validated_data)
         if status in (HTTPStatus.OK, HTTPStatus.CREATED):
+            outcome = TransferOutcome.ACCEPTED if status == HTTPStatus.CREATED else TransferOutcome.REPLAYED
             wallet_activity.record(topup, request.user.pk, kind, http_status=status,
-                                   outcome=TransferOutcome.ACCEPTED if status == HTTPStatus.CREATED else TransferOutcome.REPLAYED,
-                                   transfer_id=result)
+                                   outcome=outcome, transfer_id=result)
             return Response({"transfer_id": result}, status=status)
         wallet_activity.record(topup, request.user.pk, kind, http_status=status, outcome=result)
         detail = Errors.TRANSFER[result].format(provider=topup.provider_name)
@@ -595,7 +597,7 @@ class SimulatedTransferAPIView(CryptoWalletAPIView):
 
 @method_decorator(never_cache, name="dispatch")
 class PaymentDetailAPIView(APIView):
-    name = "Detail"
+    name = Labels.DETAIL
     http_method_names = ["get", "options"]
     permission_classes = [HasPaymentAccess]
 
@@ -611,7 +613,7 @@ class PaymentDetailAPIView(APIView):
 
 @method_decorator(never_cache, name="dispatch")
 class PaymentReconcileAPIView(APIView):
-    name = "Reconcile"
+    name = Labels.RECONCILE
     http_method_names = ["post", "options"]
     permission_classes = [HasPaymentAccess]
 
@@ -632,7 +634,7 @@ class PaymentReconcileAPIView(APIView):
 
 
 class PSPWebhookAPIView(APIView):
-    name = "Webhook"
+    name = Labels.WEBHOOK
     http_method_names = ["post", "options"]
     authentication_classes = []
 

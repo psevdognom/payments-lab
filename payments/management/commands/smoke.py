@@ -29,7 +29,8 @@ class Command(BaseCommand):
             merchant = Profile.objects.get(user__username=options["merchant"], role=Role.MERCHANT)
         except Profile.DoesNotExist as error:
             raise CommandError(CommandErrors.ACCOUNTS_REQUIRED) from error
-        password = os.getenv("LAB_SMOKE_PASSWORD") or getpass(CommandText.PASSWORD_PROMPT.format(username=buyer.user.username))
+        prompt = CommandText.PASSWORD_PROMPT.format(username=buyer.user.username)
+        password = os.getenv("LAB_SMOKE_PASSWORD") or getpass(prompt)
         login = root + "/login/"
         session.get(login, timeout=5).raise_for_status()
         signed_in = session.post(login, data={
@@ -54,7 +55,8 @@ class Command(BaseCommand):
             replay = session.post(url, json=data, headers=headers, timeout=5)
             conflict = session.post(url, json={**data, "amount": 100}, headers=headers, timeout=5)
             payment_id = first.json()["id"]
-            if (first.status_code, replay.status_code, replay.json()["id"], conflict.status_code) != (HTTPStatus.CREATED, HTTPStatus.OK, payment_id, HTTPStatus.CONFLICT):
+            expected = (HTTPStatus.CREATED, HTTPStatus.OK, payment_id, HTTPStatus.CONFLICT)
+            if (first.status_code, replay.status_code, replay.json()["id"], conflict.status_code) != expected:
                 raise CommandError(CommandErrors.IDEMPOTENCY)
             payments[scenario] = payment_id
         end = time.monotonic() + 90

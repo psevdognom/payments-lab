@@ -5,7 +5,9 @@ from django.db import transaction
 from django.utils import timezone
 
 from infrastructure.observability import request_id
+
 from .flow_codes import Action, FlowOutcome, Idempotency, Node
+from .messages import Labels
 from .models import FlowEvent, Payment
 from .statuses import JobKind, State, TopUpState
 
@@ -53,7 +55,7 @@ def accepted(operation, created, *, submitted_at=None, **details):
         record(operation, Node.CLIENT, Node.WEB, Action.REQUEST, at=submitted_at, method="POST",
                route="/api/payments/" if payment else "/api/topups/", **details)
     record(operation, Node.WEB, Node.POSTGRES, Action.UNIQUE if created else Action.REPLAYED,
-           scope="buyer + merchant + key" if payment else "buyer + key",
+           scope=Labels.PAYMENT_KEY_SCOPE if payment else Labels.TOPUP_KEY_SCOPE,
            idempotency=Idempotency.NEW if created else Idempotency.EXISTING)
     if created:
         record(operation, Node.WEB, Node.POSTGRES, Action.PAYMENT_CREATED if payment else Action.TOPUP_CREATED,

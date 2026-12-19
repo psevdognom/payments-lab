@@ -18,8 +18,11 @@ from rest_framework.test import APIClient
 
 from mock_psp import crypto_invoices, server
 from payments import balances, crypto, crypto_gateway, gateway, topups
+from payments.flow_codes import Action
 from payments.management.commands.relay import publish_one
 from payments.models import AccountBalance, CryptoInvoice, Job, Role, TopUp, TopUpState, TopUpStep
+from payments.provider_codes import InvoiceStatus, Outcome, Provider
+from payments.statuses import BrokerFault, Scenario
 from payments.tasks import consume
 from payments.topup_providers import get_topup_provider
 
@@ -292,7 +295,7 @@ class TopUpWorker(PaymentFixtures):
                 topup.refresh_from_db()
                 self.assertEqual(topup.provider_status, initial)
                 reference = topup.provider_reference
-                self.assertEqual(bool(reference), provider != "skrill")
+                self.assertEqual(bool(reference), provider != Provider.SKRILL)
                 with self.captureOnCommitCallbacks(execute=True):
                     consume.run(topup.job.pk)
                 url = f"{URL}{topup.pk}/"
@@ -306,8 +309,8 @@ class TopUpWorker(PaymentFixtures):
                 self.assertNotContains(report, "Mock PSP")
                 self.assertNotContains(report, "merchant@example.invalid")
                 events = report.data["events"]
-                self.assertEqual([e["data"]["route"] for e in events if e["action"] == "psp_request"], routes)
-                self.assertIn(final, [e["data"].get("provider_status") for e in events if e["action"] == "ledger_read"])
+                self.assertEqual([e["data"]["route"] for e in events if e["action"] == Action.PSP_REQUEST], routes)
+                self.assertIn(final, [e["data"].get("provider_status") for e in events if e["action"] == Action.LEDGER_READ])
 
     def test_unsettled_or_inconsistent_provider_receipts_never_credit(self):
         for provider in ("paypal", "wise", "skrill"):
@@ -316,13 +319,13 @@ class TopUpWorker(PaymentFixtures):
                 consume.run(topup.job.pk)
                 topup.refresh_from_db()
                 before = amounts(self.buyer)
-                if provider == "paypal":
+                if provider == Provider.PAYPAL:
                     url = f"/paypal/v2/checkout/orders/{topup.provider_reference}"
                     receipt = requests.get(self.psp_url + url, timeout=2).json()
                     capture = receipt["purchase_units"][0]["payments"]["captures"][0]
                     changes = [(capture, "status", "PENDING"), (capture, "final_capture", False),
                                (capture["amount"], "value", "1.01"), (receipt, "id", "X" * 17)]
-                elif provider == "wise":
+                elif provider == Provider.WISE:
                     url = f"/wise/v1/transfers/{topup.provider_reference}"
                     receipt = requests.get(self.psp_url + url, timeout=2).json(parse_float=Decimal)
                     changes = [(receipt, "status", "processing"), (receipt, "targetValue", True),
@@ -389,7 +392,7 @@ class TopUpWorker(PaymentFixtures):
                 topup.refresh_from_db()
                 self.assertEqual(topup.state, TopUpState.CHECKING)
                 self.assertEqual(amounts(self.buyer, currency), before)
-                if scenario == "timeout":
+                if scenario == Scenario.TIMEOUT:
                     self.assertIn("Таймаут", topup.reason)
                 psp_record = requests.get(f"{self.psp_url}/topups/{topup.pk}", timeout=2).json()
                 self.assertEqual((psp_record["state"], psp_record["posts"]), (expected, 1))
@@ -407,7 +410,7 @@ class TopUpWorker(PaymentFixtures):
                 if expected == TopUpState.SUCCEEDED:
                     kinds.append("credit")
                 self.assertEqual([kind for kind, _ in history], kinds)
-                if scenario == "timeout":
+                if scenario == Scenario.TIMEOUT:
                     self.assertIn("Таймаут", history[1][1])
 
     def test_credit_rolls_back_when_timeline_cannot_be_saved(self):
@@ -426,13 +429,13 @@ class TopUpWorker(PaymentFixtures):
         self.assertEqual(topup.steps.filter(kind=TopUpStep.Kind.CREDIT).count(), 1)
 
     def test_simulated_broker_failure_only_delays_target_stage(self):
-        for stage in ("submit", "verify"):
+        for stage in (BrokerFault.SUBMIT, BrokerFault.VERIFY):
             with self.subTest(stage=stage):
                 topup, _ = topups.create_topup(stage, 100, "RUB", "success", buyer=self.buyer, broker_fault=stage)
                 job = topup.job
                 balance = amounts(self.buyer)
                 publish = Mock()
-                if stage == "verify":
+                if stage == BrokerFault.VERIFY:
                     self.assertTrue(publish_one(publish))
                     consume.run(job.pk)
                 publish.reset_mock()
@@ -443,7 +446,7 @@ class TopUpWorker(PaymentFixtures):
                 publish.assert_not_called()
                 self.assertFalse(publish_one(publish))
                 consume.run(job.pk)
-                self.assertEqual(server.lookup_topup(str(topup.pk))[0], 200 if stage == "verify" else 404)
+                self.assertEqual(server.lookup_topup(str(topup.pk))[0], 200 if stage == BrokerFault.VERIFY else 404)
                 self.assertEqual(amounts(self.buyer), balance)
                 self.assertEqual(topup.steps.filter(kind=TopUpStep.Kind.BROKER_WAIT).count(), 1)
 
@@ -461,7 +464,7 @@ class TopUpWorker(PaymentFixtures):
                 self.assertFalse(topup.steps.filter(kind=TopUpStep.Kind.BROKER_RETRY).exists())
                 self.assertTrue(publish_one(Mock()))
                 consume.run(job.pk)
-                if stage == "submit":
+                if stage == BrokerFault.SUBMIT:
                     self.assertTrue(publish_one(Mock()))
                     consume.run(job.pk)
                 consume.run(job.pk)
@@ -650,7 +653,7 @@ class TopUpWorker(PaymentFixtures):
         with self.captureOnCommitCallbacks(execute=True):
             consume.run(topup.job.pk)
         report = api.get(detail_url + "flow/").data
-        route = next(e["data"]["route"] for e in report["events"] if e["action"] == "psp_request")
+        route = next(e["data"]["route"] for e in report["events"] if e["action"] == Action.PSP_REQUEST)
         self.assertEqual(route, "/crypto/v1/usdt/tron/invoices")
         url = f"{self.psp_url}{route}/{topup.pk}"
         invoice = requests.get(url, timeout=2).json()
@@ -788,9 +791,9 @@ class ConcurrentTopUp(TransactionTestCase):
         self.assertEqual({created for _, created in results}, {False, True})
         self.assertEqual(len({topup.pk for topup, _ in results}), 1)
         job = Job.objects.get()
-        topups.finish(job.pk, job.generation, gateway.Result("submitted", "Отправлено"))
+        topups.finish(job.pk, job.generation, gateway.Result(Outcome.SUBMITTED, "Отправлено"))
         job.refresh_from_db()
-        self.concurrently(lambda: topups.finish(job.pk, job.generation, gateway.Result("succeeded", "Получено")))
+        self.concurrently(lambda: topups.finish(job.pk, job.generation, gateway.Result(Outcome.SUCCEEDED, "Получено")))
         self.assertEqual(amounts(buyer), (100, 0))
         self.assertEqual(TopUp.objects.get().state, TopUpState.SUCCEEDED)
 
@@ -801,11 +804,11 @@ class ConcurrentTopUp(TransactionTestCase):
         )
         job = topup.job
         expiry = 1_800_000_000 + crypto.INVOICE_SECONDS
-        awaiting = crypto_gateway.InvoiceSnapshot(expiry, "", 0, "awaiting_transfer")
-        topups.finish(job.pk, job.generation, crypto_gateway.CryptoResult("submitted", "Счёт", snapshot=awaiting))
+        awaiting = crypto_gateway.InvoiceSnapshot(expiry, "", 0, InvoiceStatus.AWAITING_TRANSFER)
+        topups.finish(job.pk, job.generation, crypto_gateway.CryptoResult(Outcome.SUBMITTED, "Счёт", snapshot=awaiting))
         job.refresh_from_db()
-        confirmed = crypto_gateway.InvoiceSnapshot(expiry, "lab-tx-" + "1" * 32, 2, "confirmed")
-        result = crypto_gateway.CryptoResult("succeeded", "Получено", snapshot=confirmed)
+        confirmed = crypto_gateway.InvoiceSnapshot(expiry, "lab-tx-" + "1" * 32, 2, InvoiceStatus.CONFIRMED)
+        result = crypto_gateway.CryptoResult(Outcome.SUCCEEDED, "Получено", snapshot=confirmed)
         self.concurrently(lambda: topups.finish(job.pk, job.generation, result))
         self.assertEqual(amounts(buyer), (100, 0))
         self.assertEqual(topup.steps.filter(kind=TopUpStep.Kind.CREDIT).count(), 1)

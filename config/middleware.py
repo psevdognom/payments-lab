@@ -11,6 +11,9 @@ from infrastructure.observability import log_event, request_id
 
 log = logging.getLogger(__name__)
 HTTP_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT"}
+WARNING_STATUSES = {
+    HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN, HTTPStatus.CONFLICT, HTTPStatus.TOO_MANY_REQUESTS,
+}
 
 
 @receiver(got_request_exception)
@@ -34,7 +37,7 @@ def log_requests(get_response):
             level = logging.INFO
             if status >= HTTPStatus.INTERNAL_SERVER_ERROR:
                 level = logging.WARNING if status == HTTPStatus.SERVICE_UNAVAILABLE else logging.ERROR
-            elif status in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN, HTTPStatus.CONFLICT, HTTPStatus.TOO_MANY_REQUESTS):
+            elif status in WARNING_STATUSES:
                 level = logging.WARNING
             elif request.method == "GET" or route == "/health/":
                 level = logging.DEBUG
