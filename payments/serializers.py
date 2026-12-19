@@ -1,8 +1,9 @@
 from rest_framework import serializers
 
 from . import crypto
+from .errors import Errors
 from .models import BrokerFault, CURRENCIES, TOPUP_SCENARIOS, Payment, Profile, Role, Scenario, State, TopUp, WalletActivity
-from .provider_codes import DEFAULT_TOPUP_PROVIDER, TOPUP_PROVIDER_LABELS
+from .provider_codes import DEFAULT_TOPUP_PROVIDER, TOPUP_PROVIDER_LABELS, Provider
 
 
 class Order(serializers.Serializer):
@@ -47,7 +48,7 @@ class TopUpView(serializers.ModelSerializer):
     def to_representation(self, instance):
         data = super().to_representation(instance)
         data["reason"] = instance.display_reason(instance.reason)
-        invoice = getattr(instance, "crypto_invoice", None) if instance.provider == "crypto" else None
+        invoice = getattr(instance, "crypto_invoice", None) if instance.provider == Provider.CRYPTO else None
         if invoice:
             data.update(crypto_asset=invoice.asset, crypto_network=invoice.network)
         return data
@@ -61,7 +62,7 @@ class SimulatedTransfer(serializers.Serializer):
 
     def validate(self, attrs):
         if not isinstance(self.initial_data["amount"], str):
-            raise serializers.ValidationError({"amount": "Введите сумму десятичной строкой"})
+            raise serializers.ValidationError({"amount": Errors.DECIMAL_AMOUNT})
         try:
             attrs["units"] = str(crypto.parse_amount(attrs.pop("amount"), attrs["asset"]))
         except ValueError as error:

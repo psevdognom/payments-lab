@@ -33,7 +33,9 @@ from rest_framework.views import APIView
 from infrastructure.observability import log_event
 
 from . import balances, crypto, crypto_gateway, diagnostics, flow, flow_report, services, topups, wallet_activity
+from .errors import ErrorCode, Errors
 from .forms import ProfileForm, StatisticsFilter
+from .messages import TOPUP_BROKER_CASES, TOPUP_CASES, PaymentText, TopUpText
 from .models import (
     AccountBalance, BrokerFault, CURRENCIES, Payment, Profile, Role, Scenario, State, TopUp, TopUpState, TopUpStep,
     WalletActivity,
@@ -44,23 +46,12 @@ from .serializers import (
     AdminOrder, AdminTopUpOrder, BuyerSelection, Callback, Order, PaymentView, SimulatedTransfer, TopUpOrder, TopUpView,
     WalletDialogEvent,
 )
+from .statuses import CacheResult, TransferOutcome
 from .throttles import MerchantThrottle
 
 log = logging.getLogger("payments.panel")
 PAYMENTS_PAGE_SIZE = 100
 IDEMPOTENCY_KEY = re.compile(r"[A-Za-z0-9_.:-]{1,96}")
-INVALID_KEY = "Нужен Idempotency-Key из 1–96 символов A–Z, a–z, 0–9, _, ., :, -"
-TOPUP_CASES = (
-    (Scenario.SUCCESS, BrokerFault.NONE, "Успех", "После подтверждения и сверки сумма поступает на баланс."),
-    (Scenario.DECLINE, BrokerFault.NONE, "Отказ", "Оплата отклонена. Баланс остаётся прежним."),
-    (Scenario.TIMEOUT, BrokerFault.NONE, "Таймаут после оплаты", "Ответ на POST теряется. Воркер проверяет поступление отдельным GET."),
-)
-TOPUP_BROKER_CASES = (
-    (Scenario.SUCCESS, BrokerFault.SUBMIT, BrokerFault.SUBMIT.label,
-     "Заявка остаётся в очереди. Через шесть секунд relay сможет отправить задание на оплату."),
-    (Scenario.SUCCESS, BrokerFault.VERIFY, BrokerFault.VERIFY.label,
-     "Оплата принята. Через шесть секунд relay сможет отправить задание на сверку и зачисление."),
-)
 
 
 class HasPaymentAccess(BasePermission):
@@ -70,7 +61,7 @@ class HasPaymentAccess(BasePermission):
 
 
 class HasTopUpAccess(BasePermission):
-    message = "Пополнение доступно покупателю и администратору"
+    message = Errors.TOPUP_ACCESS
 
     def has_permission(self, request, view):
         return is_buyer(request.user) or is_lab_admin(request.user)
@@ -104,7 +95,7 @@ def payment_page(rows, number):
     try:
         return Paginator(rows, PAYMENTS_PAGE_SIZE).page(number)
     except InvalidPage as error:
-        raise Http404("Страница платежей не найдена") from error
+        raise Http404(Errors.PAGE_NOT_FOUND) from error
 
 
 def recent_count(account, rows, trace):
@@ -112,20 +103,20 @@ def recent_count(account, rows, trace):
     try:
         value = cache.get(key)
     except RedisError as error:
-        trace["result"] = "fallback"
+        trace["result"] = CacheResult.FALLBACK
         log_event(log, logging.WARNING, "redis_unavailable", "Redis panel cache read failed",
                   action="panel_count_read", error_type=type(error).__name__)
         return rows.count()
     if value is not None:
-        trace["result"] = "hit"
+        trace["result"] = CacheResult.HIT
         return value
 
-    trace.update(result="miss", ttl=5)
+    trace.update(result=CacheResult.MISS, ttl=5)
     total = rows.count()
     try:
         cache.set(key, total, timeout=5)
     except RedisError as error:
-        trace["result"] = "write_failed"
+        trace["result"] = CacheResult.WRITE_FAILED
         log_event(log, logging.WARNING, "redis_unavailable", "Redis panel cache write failed",
                   action="panel_count_write", error_type=type(error).__name__)
     return total
@@ -135,7 +126,7 @@ def spa_shell():
     try:
         index = (settings.SPA_BUILD_DIR / "index.html").open("rb")
     except FileNotFoundError:
-        return JsonResponse({"detail": "Соберите интерфейс командой npm --prefix frontend run build."}, status=503)
+        return JsonResponse({"detail": Errors.BUILD_FRONTEND}, status=503)
     return FileResponse(index, content_type="text/html; charset=utf-8")
 
 
@@ -152,7 +143,7 @@ class SPALoginView(LoginView):
         except ValueError:
             data = None
         if not isinstance(data, dict) or any(not isinstance(data.get(field), str) for field in ("username", "password")):
-            return JsonResponse({"detail": "Введите имя пользователя и пароль."}, status=400)
+            return JsonResponse({"detail": Errors.LOGIN_REQUIRED}, status=400)
         form = self.get_form_class()(request, data=data)
         return self.form_valid(form) if form.is_valid() else self.form_invalid(form)
 
@@ -277,7 +268,7 @@ class ProfileAPIView(SPAAPIView):
     def post(self, request):
         account = get_object_or_404(Profile, user=request.user)
         if not isinstance(request.data, dict):
-            return Response({"detail": "Укажите отображаемое имя."}, status=400)
+            return Response({"detail": Errors.DISPLAY_NAME_REQUIRED}, status=400)
         form = ProfileForm(request.data, instance=account)
         if not form.is_valid():
             return Response({"errors": form.errors}, status=400)
@@ -389,7 +380,7 @@ def order_response(operation, created, serializer, started):
 
 def conflict_response(error, order, started):
     operation = error.operation
-    data = {"code": "idempotency_conflict", "detail": str(error)}
+    data = {"code": ErrorCode.IDEMPOTENCY_CONFLICT, "detail": str(error)}
     if operation is not None:
         # The service resolved this operation inside the caller's buyer/key scope.
         data["operation_id"] = str(operation.pk)
@@ -441,10 +432,10 @@ class PaymentsAPIView(APIView):
         started = timezone.now()
         administrator = is_lab_admin(request.user)
         if not administrator and request.user.profile.role != Role.BUYER:
-            return Response({"detail": "Создание платежа доступно покупателю"}, status=403)
+            return Response({"detail": Errors.PAYMENT_ACCESS}, status=403)
         key = request.headers.get("Idempotency-Key", "")
         if not IDEMPOTENCY_KEY.fullmatch(key):
-            return Response({"detail": INVALID_KEY}, status=400)
+            return Response({"detail": Errors.INVALID_KEY}, status=400)
         form = (AdminOrder if administrator else Order)(data=request.data)
         form.is_valid(raise_exception=True)
         order = dict(form.validated_data)
@@ -454,7 +445,7 @@ class PaymentsAPIView(APIView):
             payment, created = services.create_payment(key, submitted_at=started, **order)
         except balances.InsufficientFunds as error:
             log_event(log, logging.INFO, "payment_insufficient_funds", "Payment rejected for insufficient funds")
-            return Response({"code": "insufficient_funds", "detail": str(error)}, status=409)
+            return Response({"code": ErrorCode.INSUFFICIENT_FUNDS, "detail": str(error)}, status=409)
         except services.Conflict as error:
             log_event(log, logging.WARNING, "payment_idempotency_conflict", "Payment idempotency conflict")
             return conflict_response(error, order, started)
@@ -493,7 +484,7 @@ class TopUpsAPIView(APIView):
         started = timezone.now()
         key = request.headers.get("Idempotency-Key", "")
         if not IDEMPOTENCY_KEY.fullmatch(key):
-            return Response({"detail": INVALID_KEY}, status=400)
+            return Response({"detail": Errors.INVALID_KEY}, status=400)
         administrator = is_lab_admin(request.user)
         form = (AdminTopUpOrder if administrator else TopUpOrder)(data=request.data)
         form.is_valid(raise_exception=True)
@@ -530,9 +521,9 @@ class TopUpDetailAPIView(APIView):
         for step in data["history"]:
             step["reason"] = topup.display_reason(step["reason"])
             if step["kind"] == TopUpStep.Kind.SUBMIT:
-                step["label"] = f"Запрос к {topup.provider_name}"
+                step["label"] = TopUpText.REQUEST.format(provider=topup.provider_name)
             elif step["kind"] == TopUpStep.Kind.VERIFY:
-                step["label"] = f"Сверка с {topup.provider_name}"
+                step["label"] = TopUpText.VERIFY.format(provider=topup.provider_name)
         invoice = getattr(topup, "crypto_invoice", None)
         if invoice:
             data["crypto_invoice"] = {
@@ -566,7 +557,7 @@ class CryptoWalletAPIView(APIView):
         topup = self.get_topup(request, topup_id)
         invoice = getattr(topup, "crypto_invoice", None)
         if invoice is None or invoice.expires_at is None:
-            return Response({"code": "invoice_pending", "detail": "Криптосчёт ещё недоступен"}, status=409)
+            return Response({"code": ErrorCode.INVOICE_PENDING, "detail": Errors.INVOICE_PENDING}, status=409)
         return self.handle_wallet_request(request, topup)
 
 
@@ -586,21 +577,17 @@ class SimulatedTransferAPIView(CryptoWalletAPIView):
             form.is_valid(raise_exception=True)
         except (ParseError, UnsupportedMediaType, ValidationError) as error:
             wallet_activity.record(topup, request.user.pk, kind, http_status=error.status_code,
-                                   outcome="invalid_request")
+                                   outcome=ErrorCode.INVALID_REQUEST)
             raise
         status, result = crypto_gateway.send_transfer(topup, form.validated_data)
         if status in (200, 201):
             wallet_activity.record(topup, request.user.pk, kind, http_status=status,
-                                   outcome="accepted" if status == 201 else "replayed", transfer_id=result)
+                                   outcome=TransferOutcome.ACCEPTED if status == 201 else TransferOutcome.REPLAYED,
+                                   transfer_id=result)
             return Response({"transfer_id": result}, status=status)
         wallet_activity.record(topup, request.user.pk, kind, http_status=status, outcome=result)
-        messages = {
-            "invoice_missing": f"{topup.provider_name} · счёт не найден",
-            "invoice_expired": "Срок счёта истёк",
-            "transfer_mismatch": "Актив, сеть, адрес или сумма не совпадают со счётом",
-            "unavailable": f"{topup.provider_name} · нет связи. Повторите перевод с теми же реквизитами",
-        }
-        return Response({"code": result, "detail": messages[result]}, status=status)
+        detail = Errors.TRANSFER[result].format(provider=topup.provider_name)
+        return Response({"code": result, "detail": detail}, status=status)
 
 
 @method_decorator(never_cache, name="dispatch")
@@ -627,18 +614,18 @@ class PaymentReconcileAPIView(APIView):
 
     def post(self, request, payment_id):
         if is_lab_admin(request.user):
-            return Response({"detail": "Сверка доступна мерчанту"}, status=403)
+            return Response({"detail": Errors.RECONCILIATION_ACCESS}, status=403)
         account = request.user.profile
         get_object_or_404(payments_for_profile(account), pk=payment_id)
         if account.role == Role.BUYER:
-            return Response({"detail": "Сверка доступна мерчанту"}, status=403)
+            return Response({"detail": Errors.RECONCILIATION_ACCESS}, status=403)
         try:
             services.reconcile(payment_id)
         except services.Conflict as error:
             return Response({"detail": str(error)}, status=409)
         log_event(log, logging.INFO, "payment_reconcile_requested", "Payment reconciliation requested",
                   payment_id=str(payment_id))
-        return Response({"detail": "Сверка поставлена в очередь"}, status=202)
+        return Response({"detail": PaymentText.RECONCILIATION_QUEUED}, status=202)
 
 
 class PSPWebhookAPIView(APIView):
@@ -649,11 +636,11 @@ class PSPWebhookAPIView(APIView):
     def post(self, request):
         stamp = request.headers.get("X-Timestamp", "")
         if not re.fullmatch(r"[0-9]{1,12}", stamp) or abs(time.time() - int(stamp)) > 300:
-            log_event(log, logging.WARNING, "webhook_rejected", "Webhook timestamp rejected", reason="invalid_timestamp")
+            log_event(log, logging.WARNING, "webhook_rejected", "Webhook timestamp rejected", reason=ErrorCode.INVALID_TIMESTAMP)
             return Response(status=403)
         expected = hmac.new(settings.WEBHOOK_SECRET.encode(), stamp.encode() + b"." + request.body, hashlib.sha256)
         if not hmac.compare_digest(expected.hexdigest().encode(), request.headers.get("X-Signature", "").encode()):
-            log_event(log, logging.WARNING, "webhook_rejected", "Webhook signature rejected", reason="invalid_signature")
+            log_event(log, logging.WARNING, "webhook_rejected", "Webhook signature rejected", reason=ErrorCode.INVALID_SIGNATURE)
             return Response(status=403)
         form = Callback(data=request.data)
         form.is_valid(raise_exception=True)

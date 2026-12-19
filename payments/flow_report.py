@@ -9,7 +9,9 @@ from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
 from . import crypto, flow
+from .errors import Errors
 from .models import Job, Payment, Scenario, State, TopUpState
+from .provider_codes import DEFAULT_TOPUP_PROVIDER
 
 PAGE_SIZE = 250
 TERMINAL = {State.SUCCEEDED, State.DECLINED, State.REVIEW, TopUpState.EXPIRED}
@@ -84,7 +86,7 @@ def pending_jobs(operation, payment, now):
 def report(operation, cursor):
     match = re.fullmatch(r"([0-9]{1,18})[.]([0-9]{1,18})", cursor or "0.0")
     if not match:
-        raise ValidationError({"cursor": "Неверный указатель истории"})
+        raise ValidationError({"cursor": Errors.INVALID_CURSOR})
     local, remote = map(int, match.groups())
     payment = isinstance(operation, Payment)
     kind = "payments" if payment else "topups"
@@ -125,7 +127,7 @@ def report(operation, cursor):
         "operation": {"id": str(operation.pk), "state": operation.state,
                       "label": operation.get_state_display() if payment else operation.state_label,
                       "amount": operation.amount, "currency": operation.currency, "scenario": operation.scenario,
-                      "provider": getattr(operation, "provider", "mock"),
+                      "provider": getattr(operation, "provider", DEFAULT_TOPUP_PROVIDER),
                       **({} if payment else {"provider_name": operation.provider_name,
                                              "provider_reference": operation.provider_reference,
                                              "provider_status": operation.provider_status}),

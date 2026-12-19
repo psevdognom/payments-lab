@@ -1,6 +1,9 @@
 import re
 from uuid import UUID
 
+from .errors import Errors
+from .provider_codes import InvoiceStatus
+
 ASSET_DECIMALS = {"USDT": 6, "BTC": 8, "ETH": 18}
 ASSET_LABELS = {"USDT": "USDT", "BTC": "Bitcoin (BTC)", "ETH": "Ethereum (ETH)"}
 NETWORKS_BY_ASSET = {"USDT": ("ethereum", "tron"), "BTC": ("bitcoin",), "ETH": ("ethereum",)}
@@ -28,14 +31,14 @@ def format_amount(units, asset):
 
 def parse_amount(amount, asset):
     if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", amount):
-        raise ValueError("Введите сумму десятичной строкой")
+        raise ValueError(Errors.DECIMAL_AMOUNT)
     whole, _, fraction = amount.partition(".")
     decimals = ASSET_DECIMALS[asset]
     if len(fraction) > decimals:
-        raise ValueError(f"Максимум {decimals} знаков после точки")
+        raise ValueError(Errors.AMOUNT_PRECISION.format(decimals=decimals))
     units = int(whole) * 10 ** decimals + int(fraction.ljust(decimals, "0"))
     if units <= 0:
-        raise ValueError("Сумма должна быть больше нуля")
+        raise ValueError(Errors.POSITIVE_AMOUNT)
     return units
 
 
@@ -45,7 +48,7 @@ def destination(topup_id, network):
 
 def invoice_status(expires_at, transfer_id, confirmations, network, *, expired=False):
     if expires_at is None:
-        return "creating"
+        return InvoiceStatus.CREATING
     if transfer_id:
-        return "confirmed" if confirmations >= REQUIRED_CONFIRMATIONS[network] else "confirming"
-    return "expired" if expired else "awaiting_transfer"
+        return InvoiceStatus.CONFIRMED if confirmations >= REQUIRED_CONFIRMATIONS[network] else InvoiceStatus.CONFIRMING
+    return InvoiceStatus.EXPIRED if expired else InvoiceStatus.AWAITING_TRANSFER

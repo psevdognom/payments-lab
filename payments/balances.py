@@ -1,5 +1,6 @@
 from django.db import transaction
 
+from .errors import Errors
 from .models import AccountBalance, State
 
 MAX_BALANCE = 2**63 - 1
@@ -23,10 +24,10 @@ def _lock_balance(profile_id, currency):
 @transaction.atomic
 def fund(profile, currency, amount):
     if amount < 1:
-        raise ValueError("Сумма пополнения должна быть положительной")
+        raise ValueError(Errors.INVALID_FUNDING_AMOUNT)
     balance = _lock_balance(profile.pk, currency)
     if balance.available + balance.reserved + amount > MAX_BALANCE:
-        raise BalanceLimitExceeded("Сумма пополнения превышает предел баланса")
+        raise BalanceLimitExceeded(Errors.BALANCE_LIMIT)
     balance.available += amount
     balance.save(update_fields=["available"])
     return balance.available
@@ -35,7 +36,7 @@ def fund(profile, currency, amount):
 def reserve(payment):
     buyer = _lock_balance(payment.buyer_id, payment.currency)
     if buyer.available < payment.amount:
-        raise InsufficientFunds("Недостаточно доступных средств в выбранной валюте")
+        raise InsufficientFunds(Errors.INSUFFICIENT_FUNDS)
     buyer.available -= payment.amount
     buyer.reserved += payment.amount
     buyer.save(update_fields=["available", "reserved"])

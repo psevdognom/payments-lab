@@ -3,6 +3,7 @@ from secrets import token_urlsafe
 from django.contrib.auth import get_user_model
 from django.db import transaction
 
+from .errors import Errors
 from .models import Profile
 
 
@@ -21,5 +22,5 @@ def ensure_account(username, role, display_name):
         return profile, set_generated_password(user)
     profile = Profile.objects.filter(user=user, role=role).first()
     if profile is None:
-        raise ValueError(f"Имя для входа {username} уже занято")
+        raise ValueError(Errors.USERNAME_TAKEN.format(username=username))
     return profile, None

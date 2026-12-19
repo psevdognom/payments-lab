@@ -2,6 +2,7 @@ from django.contrib import admin
 from django.urls import reverse
 from django.utils.html import format_html
 
+from .messages import Labels
 from .models import Entry, Job, Payment, Profile, Receipt
 from .permissions import is_lab_admin
 
@@ -45,10 +46,10 @@ class PaymentAdmin(PaymentDataAdmin):
     ordering = ("-created", "-pk")
     readonly_fields = ("diagnostics_link",)
 
-    @admin.display(description="Диагностика")
+    @admin.display(description=Labels.DIAGNOSTICS)
     def diagnostics_link(self, payment):
-        return format_html('<a href="{}">Открыть диагностику платежа</a>',
-                           reverse("payment_diagnostics", args=[payment.pk]))
+        return format_html('<a href="{}">{}</a>',
+                           reverse("payment_diagnostics", args=[payment.pk]), Labels.OPEN_DIAGNOSTICS)
 
 
 @admin.register(Entry)

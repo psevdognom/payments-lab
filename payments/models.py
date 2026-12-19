@@ -6,50 +6,14 @@ from django.db import models
 from django.utils import timezone
 
 from . import crypto
-from .provider_codes import DEFAULT_TOPUP_PROVIDER, TOPUP_PROVIDER_LABELS
-
-
-class Scenario(models.TextChoices):
-    SUCCESS = "success", "Успех"
-    TIMEOUT = "timeout", "Таймаут после списания"
-    DECLINE = "decline", "Отказ банка"
-    ERROR = "5xx", "Первый запрос — 503"
-    LIMIT = "rate_limit", "Первый запрос — 429"
-    DUPLICATE = "duplicate", "Два одинаковых webhook"
-
-
-class State(models.TextChoices):
-    PENDING = "pending", "В очереди"
-    PROCESSING = "processing", "Запрос к PSP"
-    UNKNOWN = "unknown", "Исход неизвестен"
-    SUCCEEDED = "succeeded", "Оплачен"
-    DECLINED = "declined", "Отклонён"
-    REVIEW = "review", "Требует сверки"
-
-
-class TopUpState(models.TextChoices):
-    PENDING = "pending", "В очереди"
-    CHECKING = "checking", "Сверка"
-    SUCCEEDED = "succeeded", "Зачислено"
-    DECLINED = "declined", "Отклонено"
-    EXPIRED = "expired", "Срок истёк"
-
-
-class BrokerFault(models.TextChoices):
-    NONE = "none", "Без сбоя RabbitMQ"
-    SUBMIT = "submit", "RabbitMQ недоступен при отправке"
-    VERIFY = "verify", "RabbitMQ недоступен при сверке"
-
-
-class Role(models.TextChoices):
-    BUYER = "buyer", "Покупатель"
-    MERCHANT = "merchant", "Мерчант"
-    ARCHIVE = "archive", "Архив стенда"
-
+from .messages import TopUpText
+from .provider_codes import DEFAULT_TOPUP_PROVIDER, TOPUP_PROVIDER_LABELS, Provider
+from .statuses import (
+    CURRENCIES, TOPUP_SCENARIOS, BrokerFault, JobKind, Role, Scenario, State, TopUpState, TopUpStepKind,
+    WalletActivityKind,
+)
 
 ARCHIVE_USERNAME = "lab-archive"
-CURRENCIES = ("RUB", "USD", "EUR")
-TOPUP_SCENARIOS = (Scenario.SUCCESS, Scenario.DECLINE, Scenario.TIMEOUT)
 
 
 class Profile(models.Model):
@@ -108,18 +72,18 @@ class TopUp(models.Model):
     provider_status = models.CharField(max_length=32, blank=True)
     broker_fault = models.CharField(max_length=8, choices=BrokerFault.choices, default=BrokerFault.NONE)
     state = models.CharField(max_length=16, choices=TopUpState.choices, default=TopUpState.PENDING)
-    reason = models.CharField(max_length=120, default="Заявка принята")
+    reason = models.CharField(max_length=120, default=TopUpText.ACCEPTED)
     created = models.DateTimeField(auto_now_add=True)
 
     @property
     def provider_name(self):
-        invoice = getattr(self, "crypto_invoice", None) if self.provider == "crypto" else None
+        invoice = getattr(self, "crypto_invoice", None) if self.provider == Provider.CRYPTO else None
         return crypto.ASSET_LABELS[invoice.asset] if invoice else self.get_provider_display()
 
     @property
     def state_label(self):
         if self.state == TopUpState.CHECKING:
-            return f"Сверка с {self.provider_name}"
+            return TopUpText.VERIFY.format(provider=self.provider_name)
         return self.get_state_display()
 
     def display_reason(self, reason):
@@ -150,17 +114,7 @@ class CryptoInvoice(models.Model):
 
 
 class TopUpStep(models.Model):
-    class Kind(models.TextChoices):
-        ACCEPTED = "accepted", "Заявка принята"
-        SUBMIT = "submit", "Отправка заявки"
-        VERIFY = "verify", "Сверка"
-        CREDIT = "credit", "Зачисление"
-        BROKER_WAIT = "broker_wait", "Имитация сбоя RabbitMQ"
-        BROKER_RETRY = "broker_retry", "Публикация возобновлена"
-        INVOICE_READY = "invoice_ready", "Счёт создан"
-        TRANSFER_SEEN = "transfer_seen", "Перевод обнаружен"
-        CRYPTO_CONFIRMED = "crypto_confirmed", "Перевод подтверждён"
-        CRYPTO_EXPIRED = "crypto_expired", "Срок счёта истёк"
+    Kind = TopUpStepKind
 
     topup = models.ForeignKey(TopUp, related_name="steps", on_delete=models.CASCADE)
     kind = models.CharField(max_length=16, choices=Kind.choices)
@@ -176,10 +130,7 @@ class Entry(models.Model):
 
 
 class WalletActivity(models.Model):
-    class Kind(models.TextChoices):
-        OPENED = "opened", "Кошелёк открыт"
-        CLOSED = "closed", "Кошелёк закрыт"
-        TRANSFER = "transfer", "Попытка перевода"
+    Kind = WalletActivityKind
 
     topup = models.ForeignKey(TopUp, on_delete=models.CASCADE)
     actor_id = models.PositiveBigIntegerField()
@@ -214,7 +165,7 @@ class Job(models.Model):
                 condition=models.Q(payment__isnull=False, topup__isnull=True, wallet_activity__isnull=True)
                 | models.Q(payment__isnull=True, topup__isnull=False, wallet_activity__isnull=True)
                 | models.Q(payment__isnull=True, topup__isnull=True, wallet_activity__isnull=False,
-                           entry__isnull=True, kind="audit"),
+                           entry__isnull=True, kind=JobKind.AUDIT),
                 name="job_has_one_operation",
             ),
         ]

@@ -7,15 +7,17 @@ from rest_framework.throttling import BaseThrottle
 from infrastructure.observability import log_event
 from infrastructure.rate_limit import RateLimitService
 
+from .errors import Errors
 from .models import Role
 from .permissions import is_lab_admin
+from .statuses import LimitResult
 
 log = logging.getLogger(__name__)
 
 
 class RateLimiterUnavailable(APIException):
     status_code = 503
-    default_detail = "Rate limiter unavailable"
+    default_detail = Errors.RATE_LIMITER_UNAVAILABLE
 
 
 class MerchantThrottle(BaseThrottle):
@@ -36,12 +38,12 @@ class MerchantThrottle(BaseThrottle):
                 window=60,
             )
         except RedisError as exc:
-            request.limit_trace = {"result": "unavailable"}
+            request.limit_trace = {"result": LimitResult.UNAVAILABLE}
             log_event(log, logging.WARNING, "rate_limiter_unavailable", "Redis rate limiter failed",
                       error_type=type(exc).__name__)
             raise RateLimiterUnavailable() from exc
 
-        request.limit_trace = {"result": "allowed" if self.result.allowed else "limited",
+        request.limit_trace = {"result": LimitResult.ALLOWED if self.result.allowed else LimitResult.LIMITED,
                                "remaining": self.result.remaining, "limit": self.result.limit,
                                "retry_after": self.result.retry_after}
         if not self.result.allowed:
