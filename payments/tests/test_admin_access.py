@@ -197,7 +197,8 @@ class AdministratorAccess(PaymentFixtures):
         global_report = self.client.get("/api/statistics/").json()
         self.assertEqual(global_report["total"], 3)
         self.assertEqual(
-            global_report["amounts"], {"RUB": "125.00", "USD": "0.00", "EUR": "5.00"}
+            global_report["amounts"],
+            {"UAH": "0.00", "USD": "0.00", "EUR": "5.00", "RUB": "125.00"},
         )
         for profile, total in [
             (self.buyer, 2),

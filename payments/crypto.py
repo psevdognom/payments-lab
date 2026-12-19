@@ -16,7 +16,12 @@ REQUIRED_CONFIRMATIONS = {"bitcoin": 2, "ethereum": 3, "tron": 2}
 INVOICE_SECONDS = 120
 CONFIRMATION_SECONDS = 5
 
-USD_PER_MINOR_UNIT = {"RUB": (1, 10000), "USD": (1, 100), "EUR": (11, 1000)}
+USD_PER_MINOR_UNIT = {
+    "UAH": (1, 4000),
+    "USD": (1, 100),
+    "EUR": (11, 1000),
+    "RUB": (1, 10000),
+}
 USD_PER_ASSET = {"USDT": 1, "BTC": 100_000, "ETH": 2_500}
 
 

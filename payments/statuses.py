@@ -97,5 +97,5 @@ class TransferOutcome(StrEnum):
     REPLAYED = "replayed"
 
 
-CURRENCIES = ("RUB", "USD", "EUR")
+CURRENCIES = ("UAH", "USD", "EUR", "RUB")
 TOPUP_SCENARIOS = (Scenario.SUCCESS, Scenario.DECLINE, Scenario.TIMEOUT)

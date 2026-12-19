@@ -259,6 +259,7 @@ class TopUpAPI(PaymentFixtures):
         self.assertEqual(self.api.get("/topups/").status_code, 200)
         self.assertEqual(self.api.get("/topups/lab/").status_code, 200)
         page = self.api.get("/api/topup-options/").data
+        self.assertEqual(list(page["currencies"]), ["UAH", "USD", "EUR", "RUB"])
         lab = self.api.get("/api/topup-options/", {"lab": "1"}).data
         self.assertEqual({item["fault"] for item in page["cases"]}, {"none"})
         self.assertEqual(

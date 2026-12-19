@@ -256,7 +256,7 @@ class AccountAccess(PaymentFixtures):
         )
         self.assertEqual(
             {code: Decimal(amount) for code, amount in report["amounts"].items()},
-            {"RUB": Decimal("5.03"), "USD": Decimal("7"), "EUR": 0},
+            {"UAH": 0, "USD": Decimal("7"), "EUR": 0, "RUB": Decimal("5.03")},
         )
         self.client.force_login(self.merchant.user)
         self.assertEqual(self.client.get("/api/statistics/").json()["total"], 5)

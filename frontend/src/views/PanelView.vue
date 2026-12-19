@@ -27,7 +27,7 @@ const balances = ref({})
 const buyer = ref('')
 const merchant = ref('')
 const amount = ref(12500)
-const currency = ref('RUB')
+const currency = ref('')
 const scenario = ref(Scenario.TIMEOUT)
 const key = ref(crypto.randomUUID())
 const result = ref('')
@@ -59,6 +59,7 @@ async function loadPanel() {
     const { data } = await request(url('/api/panel/', params), { signal: active.signal })
     if (active.signal.aborted) return
     panel.value = data
+    if (!currency.value) currency.value = data.currencies[0]
     if (!merchant.value) merchant.value = data.merchants[0]?.id || ''
     if (administrator.value) {
       const { data: payments } = await request(url('/api/payments/', params), { signal: active.signal })

@@ -31,7 +31,7 @@ const buyer = computed(() => administrator && typeof route.query.buyer_id === 's
 const selectedId = computed(() => typeof route.query.id === 'string' ? route.query.id : '')
 const ready = computed(() => Boolean(options.value && (!administrator || options.value.buyers.some(item => String(item.id) === buyer.value))))
 const amount = ref(12500)
-const currency = ref('RUB')
+const currency = ref('')
 const method = ref(Provider.PAYPAL)
 const caseIndex = ref(0)
 const asset = computed(() => options.value?.crypto_networks[method.value] ? method.value : '')
@@ -55,6 +55,7 @@ async function loadOptions() {
     const { data } = await request(url('/api/topup-options/', { lab: lab ? '1' : undefined }), { signal: controller.signal })
     if (controller.signal.aborted) return
     options.value = data
+    if (!currency.value) currency.value = data.currencies[0]
     if (administrator && buyer.value && !ready.value) await selectBuyer('')
   } catch (error) {
     if (!controller.signal.aborted) optionsError.value = error.message
