@@ -8,7 +8,11 @@ from django.utils import timezone
 from infrastructure.observability import log_event
 
 from . import balances, flow, gateway
+from .errors import Errors
+from .messages import PaymentText
 from .models import Entry, Job, Payment, Receipt, State
+from .provider_codes import Outcome
+from .statuses import JobKind
 
 log = logging.getLogger("payments.flow")
 FINAL = {State.SUCCEEDED, State.DECLINED}
@@ -32,8 +36,8 @@ class Conflict(Exception):
 def _validate_transition(payment, state):
     if state in ALLOWED_TRANSITIONS.get(payment.state, ()):
         return
-    reason = ("Противоречащий финальный статус" if payment.state in FINAL
-              else f"Недопустимый переход платежа из {payment.state} в {state}")
+    reason = (Errors.FINAL_STATE_CONFLICT if payment.state in FINAL
+              else Errors.INVALID_TRANSITION.format(previous=payment.state, state=state))
     log_event(log, logging.ERROR, "invalid_payment_transition", "Invalid payment transition",
               payment_id=str(payment.pk), generation=payment.generation, from_state=str(payment.state),
               to_state=str(state), reason=reason)
@@ -53,7 +57,7 @@ def record(payment, state, reason, *, source="worker"):
     payment.save()
     entry = Entry.objects.create(payment=payment, state=state, reason=reason)
     flow.transition(payment, source, entry, previous)
-    flow.scheduled(Job.objects.create(payment=payment, kind="audit", entry=entry), source)
+    flow.scheduled(Job.objects.create(payment=payment, kind=JobKind.AUDIT, entry=entry), source)
     level = logging.WARNING if state == State.REVIEW else logging.INFO
     transaction.on_commit(partial(log_event, log, level, "payment_transition", "Payment state committed",
                                   payment_id=str(payment.pk), generation=payment.generation, state=str(state),
@@ -73,20 +77,22 @@ def create_payment(key, amount, currency, scenario, *, buyer, merchant, submitte
         buyer=buyer, merchant=merchant, key=key, defaults={**values, "tracks_balance": True},
     )
     if any(getattr(payment, field) != value for field, value in values.items()):
-        raise Conflict("Этот ключ уже использован с другими параметрами", payment)
+        raise Conflict(Errors.KEY_CONFLICT, payment)
     flow.accepted(payment, created, submitted_at=submitted_at, merchant_id=merchant.pk, **values)
     if created:
         balances.reserve(payment)
         flow.record(payment, "web", "postgres", "reserved", currency=currency,
                     available_delta=-amount, reserved_delta=amount)
-        record(payment, State.PENDING, "Платёж принят", source="web")
-        schedule(payment, "charge", source="web")
+        record(payment, State.PENDING, PaymentText.ACCEPTED, source="web")
+        schedule(payment, JobKind.CHARGE, source="web")
     return payment, created
 
 
 def invalidate(payment):
     payment.generation += 1
-    Job.objects.filter(payment=payment, done=False, kind__in=["charge", "check", "inspect"]).update(done=True)
+    Job.objects.filter(
+        payment=payment, done=False, kind__in=[JobKind.CHARGE, JobKind.CHECK, JobKind.INSPECT],
+    ).update(done=True)
 
 
 @transaction.atomic
@@ -100,16 +106,16 @@ def claim(job_id):
                   job_id=job.pk, payment_id=str(payment.pk), generation=job.generation, job_kind=job.kind)
         return None
     invalidate(payment)
-    if job.kind == "charge":
+    if job.kind == JobKind.CHARGE:
         payment.charges += 1
-        record(payment, State.PROCESSING, f"Списание · попытка {payment.charges}")
+        record(payment, State.PROCESSING, PaymentText.CHARGE_ATTEMPT.format(attempt=payment.charges))
     else:
         payment.checks += 1
         if payment.checks > MAX_CHECKS:
-            record(payment, State.REVIEW, "Исчерпан лимит сверок")
+            record(payment, State.REVIEW, PaymentText.CHECK_LIMIT)
             return None
-        record(payment, State.UNKNOWN, f"Сверка · попытка {payment.checks}")
-    schedule(payment, "inspect" if job.kind == "inspect" else "check", RECOVERY_SECONDS, recovery=True)
+        record(payment, State.UNKNOWN, PaymentText.CHECK_ATTEMPT.format(attempt=payment.checks))
+    schedule(payment, JobKind.INSPECT if job.kind == JobKind.INSPECT else JobKind.CHECK, RECOVERY_SECONDS, recovery=True)
     return payment, job.kind
 
 
@@ -130,17 +136,17 @@ def finish(payment_id, generation, action, result):
     if result.outcome in FINAL:
         record(payment, result.outcome, result.reason)
         return
-    if action == "inspect" or (action != "charge" and payment.checks >= MAX_CHECKS):
+    if action == JobKind.INSPECT or (action != JobKind.CHARGE and payment.checks >= MAX_CHECKS):
         record(payment, State.REVIEW, result.reason)
         return
-    retry_charge = result.outcome == "missing" or (action == "charge" and result.outcome == "limited")
+    retry_charge = result.outcome == Outcome.MISSING or (action == JobKind.CHARGE and result.outcome == Outcome.LIMITED)
     if retry_charge and payment.charges >= MAX_CHARGES:
-        record(payment, State.REVIEW, "Исчерпан лимит списаний")
+        record(payment, State.REVIEW, PaymentText.CHARGE_LIMIT)
         return
     attempt = payment.charges if retry_charge else payment.checks
     delay = max(result.delay, min(30, 2 ** min(attempt, 5)))
     record(payment, State.PENDING if retry_charge else State.UNKNOWN, result.reason)
-    schedule(payment, "charge" if retry_charge else "check", delay)
+    schedule(payment, JobKind.CHARGE if retry_charge else JobKind.CHECK, delay)
 
 
 def execute(job_id):
@@ -158,26 +164,26 @@ def reconcile(payment_id):
     if payment.state == State.REVIEW:
         invalidate(payment)
         payment.checks = 0
-        record(payment, State.UNKNOWN, "Оператор запросил сверку", source="web")
-        schedule(payment, "inspect", source="web")
+        record(payment, State.UNKNOWN, PaymentText.RECONCILIATION_REQUESTED, source="web")
+        schedule(payment, JobKind.INSPECT, source="web")
     elif payment.state == State.UNKNOWN:
         now = timezone.now()
         Job.objects.filter(payment=payment, generation=payment.generation, done=False,
-                           kind__in=["check", "inspect"]).update(due=now, publish_after=now)
+                           kind__in=[JobKind.CHECK, JobKind.INSPECT]).update(due=now, publish_after=now)
     else:
-        raise Conflict("Сверка доступна при неизвестном исходе или ручном разборе")
+        raise Conflict(Errors.RECONCILIATION_UNAVAILABLE)
 
 
 @transaction.atomic
 def accept_event(data):
     payment = Payment.objects.select_for_update().get(pk=data["payment_id"])
     if payment.amount != data["amount"] or payment.currency != data["currency"]:
-        raise Conflict("Расхождение реквизитов PSP")
+        raise Conflict(Errors.PSP_DETAILS_MISMATCH)
     receipt, fresh = Receipt.objects.get_or_create(event_id=data["event_id"], defaults={
         "payment": payment, "state": data["state"],
     })
     if receipt.payment_id != payment.pk or receipt.state != data["state"]:
-        raise Conflict("Расхождение содержимого события")
+        raise Conflict(Errors.EVENT_MISMATCH)
     flow.record(payment, "web", "postgres", "receipt" if fresh else "duplicate",
                 event_id=str(receipt.pk), deliveries=receipt.deliveries + int(not fresh), state=receipt.state)
     if not fresh:
@@ -192,7 +198,7 @@ def accept_event(data):
             _validate_transition(payment, data["state"])
     else:
         invalidate(payment)
-        record(payment, data["state"], "Подтверждение webhook", source="web")
+        record(payment, data["state"], PaymentText.WEBHOOK_CONFIRMATION, source="web")
     transaction.on_commit(partial(log_event, log, logging.INFO, "webhook_accepted", "Webhook delivery committed",
                                   payment_id=str(payment.pk), event_id=str(receipt.event_id), state=str(data["state"])))
     return True

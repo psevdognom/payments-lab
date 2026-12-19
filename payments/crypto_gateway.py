@@ -5,6 +5,9 @@ import requests
 from django.conf import settings
 
 from . import crypto, gateway
+from .errors import ErrorCode
+from .messages import ProviderText
+from .provider_codes import InvoiceStatus, Outcome, ProviderAction
 
 
 @dataclass(frozen=True)
@@ -12,7 +15,7 @@ class InvoiceSnapshot:
     expires_at: int
     transfer_id: str
     confirmations: int
-    status: str
+    status: InvoiceStatus
 
 
 @dataclass(frozen=True)
@@ -23,9 +26,9 @@ class CryptoResult(gateway.Result):
 def _request(topup, action, *, body=None):
     invoice = topup.crypto_invoice
     route = f"/crypto/v1/{invoice.asset.lower()}/{invoice.network}/invoices"
-    if action != "submit_invoice":
+    if action != ProviderAction.SUBMIT_INVOICE:
         route += "/{topup_id}"
-    if action == "transfer":
+    if action == ProviderAction.TRANSFER:
         route += "/transfers"
     fields = {"topup_id": str(topup.pk), "action": action, "provider": invoice.asset}
     method = "POST" if body is not None else "GET"
@@ -69,13 +72,15 @@ def _snapshot(topup, data):
             or (invoice.transfer_id and transfer_id != invoice.transfer_id)):
         return None
     if transfer_id is None:
-        if transfer_at is not None or confirmations != 0 or status not in ("awaiting_transfer", "expired"):
+        if transfer_at is not None or confirmations != 0 or status not in (
+            InvoiceStatus.AWAITING_TRANSFER, InvoiceStatus.EXPIRED,
+        ):
             return None
     elif (not isinstance(transfer_id, str) or not re.fullmatch(r"lab-tx-[0-9a-f]{32}", transfer_id)
           or type(transfer_at) is not int or not expires_at - crypto.INVOICE_SECONDS <= transfer_at < expires_at
           or status != crypto.invoice_status(expires_at, transfer_id, confirmations, invoice.network)):
         return None
-    return InvoiceSnapshot(expires_at, transfer_id or "", confirmations, status)
+    return InvoiceSnapshot(expires_at, transfer_id or "", confirmations, InvoiceStatus(status))
 
 
 def reconcile(topup, *, submit):
@@ -86,32 +91,35 @@ def reconcile(topup, *, submit):
             "amount": topup.amount, "currency": topup.currency, "asset": invoice.asset, "network": invoice.network,
             "units": str(int(invoice.units)), "order_id": str(topup.pk),
         }
-    code, data = _request(topup, "submit_invoice" if submit else "verify_invoice", body=body)
+    action = ProviderAction.SUBMIT_INVOICE if submit else ProviderAction.VERIFY_INVOICE
+    code, data = _request(topup, action, body=body)
     if code == 404 and not submit and invoice.expires_at is None:
-        return CryptoResult("missing", f"{topup.provider_name} · счёт ещё не создан")
+        return CryptoResult(Outcome.MISSING, ProviderText.INVOICE_MISSING.format(provider=topup.provider_name))
     if code not in (200, 201):
-        return CryptoResult("unknown", f"{topup.provider_name} · HTTP {code}")
+        return CryptoResult(Outcome.UNKNOWN, ProviderText.HTTP.format(provider=topup.provider_name, code=code))
     snapshot = _snapshot(topup, data)
     if snapshot is None:
-        return CryptoResult("unknown", f"{topup.provider_name} · расхождение реквизитов счёта")
+        return CryptoResult(Outcome.UNKNOWN, ProviderText.INVOICE_MISMATCH.format(provider=topup.provider_name))
     outcome, reason = {
-        "awaiting_transfer": ("waiting", "Ожидаем перевод из тестового кошелька"),
-        "confirming": ("waiting", f"Подтверждения · {snapshot.confirmations}/{crypto.REQUIRED_CONFIRMATIONS[invoice.network]}"),
-        "confirmed": ("succeeded", "Перевод подтверждён"),
-        "expired": ("expired", "Срок криптосчёта истёк"),
+        InvoiceStatus.AWAITING_TRANSFER: (Outcome.WAITING, ProviderText.AWAITING_TRANSFER),
+        InvoiceStatus.CONFIRMING: (Outcome.WAITING, ProviderText.CONFIRMATIONS.format(
+            count=snapshot.confirmations, required=crypto.REQUIRED_CONFIRMATIONS[invoice.network])),
+        InvoiceStatus.CONFIRMED: (Outcome.SUCCEEDED, ProviderText.TRANSFER_CONFIRMED),
+        InvoiceStatus.EXPIRED: (Outcome.EXPIRED, ProviderText.INVOICE_EXPIRED),
     }[snapshot.status]
-    return CryptoResult("submitted" if submit else outcome, f"{topup.provider_name} · {reason}", snapshot=snapshot,
+    description = ProviderText.INVOICE.format(provider=topup.provider_name, reason=reason)
+    return CryptoResult(Outcome.SUBMITTED if submit else outcome, description, snapshot=snapshot,
                         provider_reference=data["invoice_id"], provider_status=snapshot.status)
 
 
 def send_transfer(topup, transfer):
-    code, data = _request(topup, "transfer", body=transfer)
-    if code == 409 and data.get("error") in ("invoice_expired", "transfer_mismatch"):
+    code, data = _request(topup, ProviderAction.TRANSFER, body=transfer)
+    if code == 409 and data.get("error") in (ErrorCode.INVOICE_EXPIRED, ErrorCode.TRANSFER_MISMATCH):
         return 409, data["error"]
     if code == 404:
-        return 409, "invoice_missing"
+        return 409, ErrorCode.INVOICE_MISSING
     if code in (200, 201):
         snapshot = _snapshot(topup, data)
         if snapshot and snapshot.transfer_id:
             return code, snapshot.transfer_id
-    return 503, "unavailable"
+    return 503, ErrorCode.UNAVAILABLE

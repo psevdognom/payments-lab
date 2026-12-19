@@ -20,6 +20,13 @@ TOPUP_PROVIDER_LABELS = {
 }
 
 
+class ProviderAction(StrEnum):
+    QUOTE = "quote"
+    SUBMIT_INVOICE = "submit_invoice"
+    VERIFY_INVOICE = "verify_invoice"
+    TRANSFER = "transfer"
+
+
 class Outcome(StrEnum):
     """Normalized gateway results, independent of each provider's native status."""
 
