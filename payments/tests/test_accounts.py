@@ -45,6 +45,34 @@ class AccountAccess(PaymentFixtures):
         self.assertRedirects(api.post("/logout/", **headers), "/login/")
         self.assertEqual(api.get("/api/payments/").status_code, 403)
 
+    def test_spa_session_reuses_django_login_and_csrf(self):
+        api = APIClient(enforce_csrf_checks=True)
+        status = api.get("/api/session/")
+        self.assertFalse(status.json()["authenticated"])
+        self.assertIn("no-store", status["Cache-Control"])
+        login = {"username": self.buyer.user.username, "password": "lab-test-password"}
+        target = "/login/?next=/profile/"
+        self.assertEqual(api.post(target, login, format="json").status_code, 403)
+        first_token = api.cookies["csrftoken"].value
+        headers = {"HTTP_X_CSRFTOKEN": first_token}
+        invalid = api.post(target, {**login, "password": "incorrect"}, format="json", **headers)
+        self.assertEqual(invalid.status_code, 400)
+        self.assertIn("__all__", invalid.json()["errors"])
+        result = api.post(target, login, format="json", **headers)
+        self.assertEqual(result.json()["redirect"], "/profile/")
+        headers = {"HTTP_X_CSRFTOKEN": api.cookies["csrftoken"].value}
+        self.assertNotEqual(first_token, headers["HTTP_X_CSRFTOKEN"])
+        self.assertEqual(api.get("/api/session/").json()["account"]["id"], self.buyer.pk)
+        profile = {"display_name": "Новое имя Vue"}
+        self.assertEqual(api.post("/api/profile/", profile, format="json").status_code, 403)
+        self.assertEqual(api.post("/api/profile/", profile, format="json", **headers).json()["display_name"], profile["display_name"])
+        self.assertEqual(api.get("/api/profile/").json()["display_name"], profile["display_name"])
+        self.assertEqual(api.post("/logout/", {}, format="json", **headers).json()["redirect"], "/login/")
+        self.assertFalse(api.get("/api/session/").json()["authenticated"])
+        headers = {"HTTP_X_CSRFTOKEN": api.cookies["csrftoken"].value}
+        result = api.post("/login/?next=//example.invalid/", login, format="json", **headers)
+        self.assertEqual(result.json()["redirect"], "/")
+
     @patch.object(MerchantThrottle.rate_limiter, "check", return_value=RateLimitResult(True, 100, 99, 0))
     def test_journals_detail_and_reconciliation_are_scoped(self, _check):
         own = self.order()
@@ -131,17 +159,17 @@ class AccountAccess(PaymentFixtures):
         row("pending", "RUB", 900, State.PENDING)
         row("foreign", "RUB", 900, State.SUCCEEDED, buyer=self.other_buyer)
         self.client.force_login(self.buyer.user)
-        response = self.client.get("/statistics/")
-        self.assertContains(response, "Статистика")
-        self.assertEqual(response.context["total"], 4)
-        self.assertEqual(response.context["success_rate"].quantize(Decimal("0.1")), Decimal("66.7"))
-        self.assertEqual(dict(response.context["amounts"]), {"RUB": Decimal("5.03"), "USD": Decimal("7"), "EUR": 0})
+        report = self.client.get("/api/statistics/").json()
+        self.assertEqual(report["total"], 4)
+        self.assertEqual(Decimal(report["success_rate"]).quantize(Decimal("0.1")), Decimal("66.7"))
+        self.assertEqual({code: Decimal(amount) for code, amount in report["amounts"].items()},
+                         {"RUB": Decimal("5.03"), "USD": Decimal("7"), "EUR": 0})
         self.client.force_login(self.merchant.user)
-        self.assertEqual(self.client.get("/statistics/").context["total"], 5)
+        self.assertEqual(self.client.get("/api/statistics/").json()["total"], 5)
         self.client.force_login(self.other_merchant.user)
-        empty = self.client.get("/statistics/")
-        self.assertIsNone(empty.context["success_rate"])
-        self.assertEqual(empty.context["total"], 0)
+        empty = self.client.get("/api/statistics/").json()
+        self.assertIsNone(empty["success_rate"])
+        self.assertEqual(empty["total"], 0)
 
     def test_demo_orders_cover_all_scenarios_and_pairs(self):
         from collections import Counter

@@ -26,12 +26,14 @@ def consume(job_id):
     started = monotonic()
     fields = {"job_id": job_id}
     try:
-        job = Job.objects.select_related("entry").get(pk=job_id)
+        job = Job.objects.select_related("entry", "wallet_activity").get(pk=job_id)
         fields.update(job_kind=job.kind, generation=job.generation)
         if job.topup_id is not None:
             fields["topup_id"] = str(job.topup_id)
         elif job.payment_id is not None:
             fields["payment_id"] = str(job.payment_id)
+        elif job.wallet_activity_id is not None:
+            fields.update(topup_id=str(job.wallet_activity.topup_id), wallet_activity_id=job.wallet_activity_id)
         _consume(job, fields)
     except Exception:
         log_event(log, logging.ERROR, "job_failed", "Outbox job failed", exc_info=True,
@@ -49,6 +51,9 @@ def _consume(job, fields):
     if job.kind != "audit":
         execute(job.pk)
         return
+    if job.wallet_activity_id is not None:
+        _export_wallet_activity(job, fields)
+        return
     entry = job.entry
     audit_client().payments.audit.update_one({"_id": entry.pk}, {"$setOnInsert": {
         "payment_id": str(job.payment_id), "state": entry.state,
@@ -56,3 +61,22 @@ def _consume(job, fields):
     }}, upsert=True)
     Job.objects.filter(pk=job.pk).update(done=True)
     log_event(log, logging.INFO, "audit_exported", "Payment history exported to MongoDB", entry_id=entry.pk, **fields)
+
+
+def _export_wallet_activity(job, fields):
+    activity = job.wallet_activity
+    document = {
+        "kind": activity.kind, "topup_id": str(activity.topup_id), "buyer_id": activity.topup.buyer_id,
+        "actor_id": activity.actor_id, "created": activity.created,
+    }
+    if activity.dialog_id is not None:
+        document["dialog_id"] = str(activity.dialog_id)
+    if activity.http_status is not None:
+        document.update(http_status=activity.http_status, outcome=activity.outcome)
+    if activity.transfer_id:
+        document["transfer_id"] = activity.transfer_id
+    audit_client().payments.wallet_activity.update_one(
+        {"_id": activity.pk}, {"$setOnInsert": document}, upsert=True,
+    )
+    Job.objects.filter(pk=job.pk).update(done=True)
+    log_event(log, logging.INFO, "wallet_activity_exported", "Wallet activity exported to MongoDB", **fields)

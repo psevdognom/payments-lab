@@ -155,11 +155,33 @@ class Entry(models.Model):
     created = models.DateTimeField(auto_now_add=True)
 
 
+class WalletActivity(models.Model):
+    class Kind(models.TextChoices):
+        OPENED = "opened", "Кошелёк открыт"
+        CLOSED = "closed", "Кошелёк закрыт"
+        TRANSFER = "transfer", "Попытка перевода"
+
+    topup = models.ForeignKey(TopUp, on_delete=models.CASCADE)
+    actor_id = models.PositiveBigIntegerField()
+    kind = models.CharField(max_length=8, choices=Kind.choices)
+    dialog_id = models.UUIDField(null=True)
+    http_status = models.PositiveSmallIntegerField(null=True)
+    outcome = models.CharField(max_length=24, blank=True)
+    transfer_id = models.CharField(max_length=39, blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["topup", "actor_id", "kind", "dialog_id"], name="wallet_dialog_event"),
+        ]
+
+
 class Job(models.Model):
     payment = models.ForeignKey(Payment, null=True, on_delete=models.CASCADE)
     topup = models.OneToOneField(TopUp, null=True, on_delete=models.CASCADE)
     kind = models.CharField(max_length=8)
     entry = models.OneToOneField(Entry, null=True, on_delete=models.CASCADE)
+    wallet_activity = models.OneToOneField(WalletActivity, null=True, on_delete=models.CASCADE)
     generation = models.PositiveIntegerField(default=0)
     due = models.DateTimeField(default=timezone.now)
     publish_after = models.DateTimeField(default=timezone.now)
@@ -169,8 +191,10 @@ class Job(models.Model):
         indexes = [models.Index(fields=["publish_after", "due"], condition=models.Q(done=False), name="jobs_ready")]
         constraints = [
             models.CheckConstraint(
-                condition=models.Q(payment__isnull=False, topup__isnull=True)
-                | models.Q(payment__isnull=True, topup__isnull=False),
+                condition=models.Q(payment__isnull=False, topup__isnull=True, wallet_activity__isnull=True)
+                | models.Q(payment__isnull=True, topup__isnull=False, wallet_activity__isnull=True)
+                | models.Q(payment__isnull=True, topup__isnull=True, wallet_activity__isnull=False,
+                           entry__isnull=True, kind="audit"),
                 name="job_has_one_operation",
             ),
         ]

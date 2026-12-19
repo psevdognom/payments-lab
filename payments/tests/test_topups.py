@@ -136,11 +136,11 @@ class TopUpAPI(PaymentFixtures):
         inactive.user.save(update_fields=["is_active"])
         self.api.force_login(admin)
 
-        self.assertContains(self.api.get("/"), 'href="/topups/lab/"')
         self.assertEqual(self.api.get("/topups/").status_code, 403)
-        lab = self.api.get("/topups/lab/")
-        self.assertContains(lab, 'id="topup-buyer"')
-        self.assertEqual(list(lab.context["buyers"]), [self.buyer])
+        self.assertEqual(self.api.get("/topups/lab/").status_code, 200)
+        self.assertEqual(self.api.get("/api/topup-options/").status_code, 403)
+        lab = self.api.get("/api/topup-options/", {"lab": "1"})
+        self.assertEqual([item["id"] for item in lab.data["buyers"]], [self.buyer.pk])
 
     def test_admin_topups_require_and_use_selected_buyer(self):
         admin = get_user_model().objects.create_superuser(username="operator", password="test")
@@ -195,25 +195,17 @@ class TopUpAPI(PaymentFixtures):
         self.assertFalse(TopUp.objects.exists())
         self.assertFalse(Job.objects.exists())
 
-    @patch("payments.views.cache.get", return_value=0)
-    def test_buyer_nav_links_to_topup_page(self, _cache):
-        panel = self.api.get("/")
-        self.assertContains(panel, 'href="/topups/"')
-        self.assertNotContains(panel, 'id="topup"')
-        page = self.api.get("/topups/")
-        self.assertContains(page, 'id="topup"')
-        self.assertContains(page, "Таймаут после оплаты")
-        self.assertContains(page, 'href="/topups/lab/"')
-        self.assertNotContains(page, 'data-broker-fault="verify"')
-        lab = self.api.get("/topups/lab/")
-        self.assertContains(lab, 'data-broker-fault="submit"')
-        self.assertContains(lab, 'data-broker-fault="verify"')
-        for response in (page, lab):
-            self.assertContains(response, 'name="provider"')
-            for code in ("mock", "skrill", "wise", "paypal", "crypto"):
-                self.assertContains(response, f'<option value="{code}">', count=1)
+    def test_buyer_topup_options_include_lab_faults_only_on_lab_route(self):
+        self.assertEqual(self.api.get("/topups/").status_code, 200)
+        self.assertEqual(self.api.get("/topups/lab/").status_code, 200)
+        page = self.api.get("/api/topup-options/").data
+        lab = self.api.get("/api/topup-options/", {"lab": "1"}).data
+        self.assertEqual({item["fault"] for item in page["cases"]}, {"none"})
+        self.assertEqual({item["fault"] for item in lab["cases"]}, {"none", "submit", "verify"})
+        for data in (page, lab):
+            self.assertEqual(set(data["providers"]), {"mock", "skrill", "wise", "paypal", "crypto"})
         self.api.force_login(self.merchant.user)
-        self.assertNotContains(self.api.get("/"), 'href="/topups/"')
+        self.assertEqual(self.api.get("/api/topup-options/").status_code, 403)
 
     def test_detail_of_legacy_topup_includes_current_status(self):
         old = TopUp.objects.create(

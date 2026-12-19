@@ -113,11 +113,11 @@ class APIContracts(PaymentFixtures):
     @patch("payments.views.cache.get", side_effect=RedisConnectionError())
     def test_panel_without_redis(self, _cache_get):
         payment = self.order()
-        response = self.api.get("/")
-        self.assertContains(response, "Управление платежами")
-        self.assertContains(response, str(payment.pk))
-        self.assertContains(response, "Новый тестовый платёж")
-        self.assertContains(response, "/api/balances/")
+        response = self.api.get("/api/panel/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["total"], 1)
+        self.assertTrue(response.data["can_create"])
+        self.assertEqual(self.api.get("/api/payments/").data[0]["id"], str(payment.pk))
 
     def hook(self, payment, event_id, state="succeeded", valid=True, age=0, amount=12500):
         body = json.dumps({"payment_id": str(payment.pk), "event_id": str(event_id),

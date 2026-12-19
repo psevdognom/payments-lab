@@ -30,11 +30,16 @@ class Command(BaseCommand):
         password = os.getenv("LAB_SMOKE_PASSWORD") or getpass(f"Пароль {buyer.user.username}: ")
         login = root + "/login/"
         session.get(login, timeout=5).raise_for_status()
-        panel = session.post(login, data={
+        signed_in = session.post(login, data={
             "username": buyer.user.username, "password": password, "csrfmiddlewaretoken": session.cookies["csrftoken"],
         }, timeout=5)
+        signed_in.raise_for_status()
+        identity = session.get(root + "/api/session/", timeout=5)
+        identity.raise_for_status()
+        panel = session.get(root + "/api/panel/", timeout=5)
         panel.raise_for_status()
-        if "Управление платежами" not in panel.text or cache.get(f"lab:payments:total:{buyer.pk}") is None:
+        if (identity.json()["account"]["id"] != buyer.pk or not panel.json()["can_create"]
+                or cache.get(f"lab:payments:total:{buyer.pk}") is None):
             raise CommandError("Вход покупателя, панель или кэш счётчика недоступны")
         session.headers["X-CSRFToken"] = session.cookies["csrftoken"]
         payments = {}
