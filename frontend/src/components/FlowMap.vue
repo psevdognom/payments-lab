@@ -2,7 +2,7 @@
 import { computed, onMounted, onScopeDispose, ref } from 'vue'
 import { services } from '../flowLabels'
 
-const props = defineProps({ event: Object, visited: Set, speed: Number })
+const props = defineProps({ event: Object, visited: Set, duration: Number })
 defineEmits(['select'])
 const media = window.matchMedia('(max-width: 740px)')
 const compact = ref(media.matches)
@@ -52,9 +52,9 @@ const active = computed(() => {
       <path v-for="link in links" :key="link" :d="path(link)" fill="none" stroke="#3c6662" stroke-width="2" />
       <g v-if="active" :key="event.id">
         <path :d="active" fill="none" stroke="var(--beam)" stroke-width="2.5" />
-        <circle class="flow-packet" r="5" fill="var(--beam)">
-          <animateMotion :dur="(0.75 / speed) + 's'" :path="active" repeatCount="1" />
-        </circle>
+        <path class="flow-packet" :d="active" pathLength="100" stroke="var(--beam)" fill="none"
+              stroke-width="7" stroke-linecap="round" stroke-dasharray="6 110"
+              :style="{animationDuration: duration + 'ms'}" />
       </g>
       <g v-for="([x,y], name) in coords" :key="name"
          :transform="'translate(' + x + ' ' + y + ')'" class="service-node"
@@ -85,7 +85,8 @@ const active = computed(() => {
 .service-node.active rect{stroke:var(--beam);stroke-width:2;fill:#15423d}
 .service-node[role=button]{cursor:pointer}
 .service-node[role=button]:hover rect,.service-node:focus-visible rect{stroke:white}
-.flow-packet{filter:drop-shadow(0 0 5px var(--beam))}
+.flow-packet{filter:drop-shadow(0 0 4px var(--beam));animation:travel linear both}
+@keyframes travel{from{stroke-dashoffset:6}to{stroke-dashoffset:-100}}
 @media(prefers-reduced-motion:reduce){.flow-packet{display:none}}
 @media(max-width:740px){.service-map svg{max-height:29vh}.service-node{font-size:16px}}
 </style>

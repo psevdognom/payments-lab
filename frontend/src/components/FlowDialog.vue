@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { panelActivity, request, url } from '../api'
 import { money, shortId } from '../format'
-import { clock, explanation, jobs, route, services, title } from '../flowLabels'
+import { clock, explanation, jobs, route, title } from '../flowLabels'
 import FlowMap from './FlowMap.vue'
 import '../flow.css'
 
@@ -17,6 +17,7 @@ const loading = ref(false)
 const speed = ref(1)
 const tab = ref('data')
 const mode = ref('live')
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
 const selected = ref('')
 const context = ref()
 const now = ref(Date.now())
@@ -34,12 +35,17 @@ const rows = computed(() => {
   return initial
 })
 const index = computed(() => rows.value.findIndex(item => item.id === selected.value))
+const duration = computed(() => {
+  const backlog = rows.value.length - 1 - index.value
+  return (mode.value === 'live' ? Math.max(145, Math.min(580, 1800 / Math.max(1, backlog))) : 850) / speed.value
+})
 const current = computed(() => context.value || rows.value[index.value] || rows.value.at(-1))
 const operation = computed(() => snapshot.value?.operation)
 const activity = computed(() => topup ? [] : Object.values(panelActivity.value))
 const visited = computed(() => new Set([...rows.value, ...activity.value].flatMap(e => [e.source, e.target])))
 const pending = computed(() => snapshot.value?.pending ?? [])
 const trace = computed(() => ({ operation_id: props.run.id, ...current.value }))
+const details = computed(() => ({ operation_id: props.run.id, ...current.value?.data }))
 const status = computed(() => {
   if (props.run.failure && !props.run.id) return props.run.failure.message
   const item = operation.value
@@ -55,6 +61,7 @@ function waitText(job) {
     recovery: 'резервная проверка', publish_failed: 'сбой публикации', job_failed: 'ошибка обработки',
     broker_wait: 'повтор публикации', unknown: 'нет связи с PSP' }
   let label = jobs[job.kind] || job.kind
+  if (job.kind === 'psp') return job.method + ' ' + job.route + ' · ждём ответ'
   if (job.kind === 'confirmations') return label + ' ' + job.confirmations + '/' + job.required
   if (stages[job.stage]) label += ' · ' + stages[job.stage]
   if (job.remaining) label += ' × ' + job.remaining
@@ -109,8 +116,8 @@ function animate() {
     if (mode.value === 'replay') mode.value = 'paused'
     return
   }
-  const duration = mode.value === 'replay' ? 900 : Math.max(120, Math.min(600, 1800 / backlog))
-  animator = setTimeout(() => select(rows.value[index.value + 1], true), duration / speed.value)
+  if (mode.value === 'live' && reducedMotion.matches) return follow()
+  animator = setTimeout(() => select(rows.value[index.value + 1], true), duration.value)
 }
 watch([mode, speed, index, rows], animate, { flush: 'post' })
 
@@ -188,7 +195,7 @@ onScopeDispose(() => {
           <button v-if="canOpenWallet" class="flow-wallet" @click="emit('wallet')">Открыть тестовый кошелёк</button>
           <button class="flow-exit" aria-label="Закрыть схему" @click="dialog.close()">×</button>
         </div>
-        <FlowMap :event="current" :visited="visited" :speed="speed" @select="service" />
+        <FlowMap :event="current" :visited="visited" :duration="duration" @select="service" />
         <div class="flow-toolbar">
           <button :class="{ following: mode === 'live' }" @click="follow">{{ snapshot?.live ? '● Сейчас' : 'К итогу' }}</button>
           <button :disabled="index <= 0" aria-label="Предыдущий шаг" @click="select(rows[index-1])">‹</button>
@@ -206,8 +213,8 @@ onScopeDispose(() => {
           <span v-if="snapshot?.sources.psp === false">Реестр PSP недоступен</span>
           <b v-if="pending.length">Сейчас</b>
           <button v-for="(job,i) in pending" :key="job.job_id ?? i"
-             @click="inspect({ id:'pending', action:'pending', source:job.kind==='audit'?'audit':job.kind==='webhook'?'psp':'postgres',
-               target:job.kind==='audit'?'mongo':job.kind==='webhook'?'web':'postgres', outcome:'wait', data:{...job, message:waitText(job)} })">
+             @click="inspect({ id:'pending', action:'pending', source:job.source || 'postgres',
+               target:job.target || 'postgres', outcome:'wait', data:{...job, message:waitText(job)} })">
             {{ waitText(job) }}
           </button>
         </div>
@@ -236,7 +243,7 @@ onScopeDispose(() => {
             <div class="flow-content">
               <strong>{{ current.action === 'pending' ? current.data.message : title(current) }}</strong>
               <p v-if="tab === 'info'">{{ explanation(current) }}</p>
-              <pre v-else>{{ JSON.stringify(tab === 'logs' ? trace : current.data, null, 2) }}</pre>
+              <pre v-else>{{ JSON.stringify(tab === 'logs' ? trace : details, null, 2) }}</pre>
             </div>
           </div>
         </div>

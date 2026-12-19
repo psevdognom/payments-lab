@@ -32,7 +32,7 @@ def psp_events(kind, identifier, cursor):
             created = datetime.fromisoformat(row["created"]).astimezone(UTC)
             events.append(dict(id=f'psp-{row["id"]}', created=created, source=source, target=target,
                                action=action, outcome=row["outcome"], data=flow.safe_data(row["data"])))
-        pending = [dict(kind="webhook", event_id=item["event_id"], remaining=item["remaining"],
+        pending = [dict(kind="webhook", source="psp", target="web", event_id=item["event_id"], remaining=item["remaining"],
                         due=datetime.fromtimestamp(item["due"], UTC)) for item in body["callbacks"]]
         return events, pending, body["events"][-1]["id"] if events else cursor, True
     except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError, OverflowError, OSError):
@@ -62,7 +62,7 @@ def pending_jobs(operation, payment, now):
     observations = operation.flow_events.filter(
         data__job_id__in=[job.pk for job in jobs],
         action__in=["recovery", "published", "received", "publish_failed", "job_failed", "broker_wait", "exporting"],
-    ).order_by("pk").values_list("action", "data")
+    ).order_by("created", "pk").values_list("action", "data")
     for action, data in observations:
         latest[data["job_id"], data.get("generation", 0)] = action
     pending = []
@@ -71,7 +71,12 @@ def pending_jobs(operation, payment, now):
         due = max(job.due, job.publish_after)
         if stage in ("received", "exporting", "published") and due <= now:
             stage = "scheduled"
-        pending.append(dict(job_id=job.pk, generation=job.generation, kind=job.kind,
+        worker = "audit" if job.kind == "audit" else "worker"
+        source, target = {
+            "published": ("rabbit", worker), "received": (worker, worker), "exporting": ("audit", "mongo"),
+            "broker_wait": ("relay", "rabbit"), "publish_failed": ("relay", "rabbit"),
+        }.get(stage, ("postgres", "relay"))
+        pending.append(dict(job_id=job.pk, generation=job.generation, kind=job.kind, source=source, target=target,
                             stage=stage, due=due, entry_id=job.entry_id))
     return pending
 
@@ -94,17 +99,23 @@ def report(operation, cursor):
     events.sort(key=lambda item: item["created"])
     now = timezone.now()
     pending = pending_jobs(operation, payment, now)
+    if operation.state not in TERMINAL:
+        last_call = operation.flow_events.filter(action__in=["psp_request", "psp_result"]).order_by("-created").first()
+        if last_call and last_call.action == "psp_request" and (now - last_call.created).total_seconds() < 3:
+            pending.insert(0, dict(kind="psp", method=last_call.data["method"], route=last_call.data["route"],
+                                   source=last_call.source, target="psp"))
     pending.extend(callbacks)
     if payment and not available and operation.scenario == Scenario.DUPLICATE:
         if not operation.receipt_set.filter(deliveries__gte=2).exists():
-            pending.append({"kind": "webhook", "stage": "unknown"})
+            pending.append({"kind": "webhook", "stage": "unknown", "source": "psp", "target": "web"})
     invoice = getattr(operation, "crypto_invoice", None)
     if invoice and invoice.expires_at and operation.state not in TERMINAL:
         pending.insert(0, dict(kind="confirmations" if invoice.transfer_id else "transfer",
+                               source="psp" if invoice.transfer_id else "client", target="psp",
                                confirmations=invoice.confirmations, required=crypto.REQUIRED_CONFIRMATIONS[invoice.network],
                                due=None if invoice.transfer_id else datetime.fromtimestamp(invoice.expires_at, UTC)))
     if operation.state == State.REVIEW:
-        pending.insert(0, {"kind": "review"})
+        pending.insert(0, {"kind": "review", "source": "client", "target": "web"})
     more = len(rows) == PAGE_SIZE or len(other) == PAGE_SIZE
     return {
         "operation": {"id": str(operation.pk), "state": operation.state, "label": operation.get_state_display(),

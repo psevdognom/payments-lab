@@ -63,7 +63,8 @@ export function title(event) {
   if (['step', 'transition', 'history'].includes(action)) return data.reason || actions[action][0]
   if (action === 'psp_request') return data.method + ' ' + data.route
   if (action === 'psp_result' && data.error_type?.includes('Timeout')) return 'Таймаут PSP'
-  const suffix = data.status_code ? ' · ' + data.status_code : jobs[data.kind] ? ' · ' + jobs[data.kind] : ''
+  const jobAction = ['scheduled', 'relay_read', 'published', 'received', 'job_finished', 'job_failed'].includes(action)
+  const suffix = data.status_code ? ' · ' + data.status_code : jobAction && jobs[data.kind] ? ' · ' + jobs[data.kind] : ''
   return (actions[action]?.[0] || action) + suffix
 }
 
