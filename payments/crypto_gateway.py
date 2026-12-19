@@ -21,15 +21,21 @@ class CryptoResult(gateway.Result):
 
 
 def _request(topup, action, *, body=None):
-    endpoint = f"{settings.PSP_URL}/crypto/invoices/{topup.pk}"
+    invoice = topup.crypto_invoice
+    route = f"/crypto/v1/{invoice.asset.lower()}/{invoice.network}/invoices"
+    if action != "submit_invoice":
+        route += "/{topup_id}"
     if action == "transfer":
-        endpoint += "/transfer"
-    fields = {"topup_id": str(topup.pk), "action": action, "provider": "crypto"}
-    route = "/crypto/invoices/{topup_id}" + ("/transfer" if action == "transfer" else "")
-    started = gateway._start_request(fields, "POST" if body is not None else "GET", route, **(body or {}))
+        route += "/transfers"
+    fields = {"topup_id": str(topup.pk), "action": action, "provider": invoice.asset}
+    method = "POST" if body is not None else "GET"
+    headers = {"Idempotency-Key": str(topup.pk)} if body is not None else None
+    details = {"asset": invoice.asset, "network": invoice.network, **(body or {})}
+    started = gateway._start_request(fields, method, route, provider=invoice.asset, **details)
     try:
         response = requests.request(
-            "POST" if body is not None else "GET", endpoint, json=body, timeout=(1, 1.5), allow_redirects=False,
+            method, settings.PSP_URL + route.format(topup_id=topup.pk), json=body, headers=headers,
+            timeout=(1, 1.5), allow_redirects=False,
         )
         data = response.json()
         gateway._log_request(started, status_code=response.status_code, **fields)
@@ -44,8 +50,12 @@ def _snapshot(topup, data):
     expected = {
         "topup_id": str(topup.pk), "amount": topup.amount, "currency": topup.currency, "asset": invoice.asset,
         "network": invoice.network, "units": str(int(invoice.units)), "destination": invoice.destination,
+        "required_confirmations": crypto.REQUIRED_CONFIRMATIONS[invoice.network],
     }
-    if type(data.get("amount")) is not int or any(data.get(field) != value for field, value in expected.items()):
+    reference = data.get("invoice_id")
+    if (type(data.get("amount")) is not int or any(data.get(field) != value for field, value in expected.items())
+            or not isinstance(reference, str) or not re.fullmatch("[0-9a-f]{32}", reference)
+            or (topup.provider_reference and reference != topup.provider_reference)):
         return None
     expires_at = data.get("expires_at")
     confirmations = data.get("confirmations")
@@ -74,23 +84,24 @@ def reconcile(topup, *, submit):
     if submit:
         body = {
             "amount": topup.amount, "currency": topup.currency, "asset": invoice.asset, "network": invoice.network,
-            "units": str(int(invoice.units)),
+            "units": str(int(invoice.units)), "order_id": str(topup.pk),
         }
     code, data = _request(topup, "submit_invoice" if submit else "verify_invoice", body=body)
     if code == 404 and not submit and invoice.expires_at is None:
-        return CryptoResult("missing", "Mock PSP ещё не создал счёт")
+        return CryptoResult("missing", f"{topup.provider_name} · счёт ещё не создан")
     if code not in (200, 201):
-        return CryptoResult("unknown", f"Счёт Mock PSP · HTTP {code}")
+        return CryptoResult("unknown", f"{topup.provider_name} · HTTP {code}")
     snapshot = _snapshot(topup, data)
     if snapshot is None:
-        return CryptoResult("unknown", "Расхождение реквизитов криптосчёта")
+        return CryptoResult("unknown", f"{topup.provider_name} · расхождение реквизитов счёта")
     outcome, reason = {
         "awaiting_transfer": ("waiting", "Ожидаем перевод из тестового кошелька"),
         "confirming": ("waiting", f"Подтверждения · {snapshot.confirmations}/{crypto.REQUIRED_CONFIRMATIONS[invoice.network]}"),
-        "confirmed": ("succeeded", "Mock PSP подтвердил криптоперевод"),
+        "confirmed": ("succeeded", "Перевод подтверждён"),
         "expired": ("expired", "Срок криптосчёта истёк"),
     }[snapshot.status]
-    return CryptoResult("submitted" if submit else outcome, reason, snapshot=snapshot)
+    return CryptoResult("submitted" if submit else outcome, f"{topup.provider_name} · {reason}", snapshot=snapshot,
+                        provider_reference=data["invoice_id"], provider_status=snapshot.status)
 
 
 def send_transfer(topup, transfer):

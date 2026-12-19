@@ -1,5 +1,5 @@
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from time import monotonic
 
 import requests
@@ -25,6 +25,8 @@ def _log_request(started, *, status_code=None, error=None, **fields):
     target = "web" if fields["action"] == "transfer" else "worker"
     flow.record(fields, "psp", target, "psp_result", "error" if error or status_code >= 400 else "ok",
                 status_code=status_code, duration_ms=round((monotonic() - started) * 1000),
+                provider=fields.get("provider"), provider_reference=fields.get("provider_reference"),
+                provider_status=fields.get("provider_status"),
                 kind=fields["action"], result=fields.get("outcome"), error_type=type(error).__name__ if error else None)
     log_event(log, level, "psp_request", "PSP request completed", status_code=status_code,
               error_type=type(error).__name__ if error else None,
@@ -36,6 +38,8 @@ class Result:
     outcome: str
     reason: str
     delay: int = 2
+    provider_reference: str = field(default="", kw_only=True)
+    provider_status: str = field(default="", kw_only=True)
 
 
 def contact(payment, action):

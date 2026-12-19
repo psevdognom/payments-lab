@@ -6,7 +6,7 @@ from contextlib import closing
 from datetime import UTC, datetime
 
 log = logging.getLogger(__name__)
-ALLOWED = {"amount", "currency", "provider", "state", "posts", "debits", "asset", "network", "units",
+ALLOWED = {"amount", "currency", "provider", "provider_reference", "provider_status", "state", "posts", "debits", "asset", "network", "units",
            "status", "confirmations", "transfer_id", "expires_at", "error", "scenario"}
 
 

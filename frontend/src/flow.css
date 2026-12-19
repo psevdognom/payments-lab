@@ -9,7 +9,7 @@ body:has(.flow-dialog[open]){overflow:hidden}
 .flow-heading>div{flex:1}
 .flow-heading h2{margin:0 0 .3rem;line-height:1.25}
 .flow-heading h2 span{color:var(--green);margin-left:.5rem}
-.flow-summary{color:var(--muted);font-size:.88rem}
+.flow-summary{color:var(--muted);font-size:.88rem;flex-wrap:wrap;row-gap:.2rem}
 .flow-summary .code{border-radius:5px;background:#eff5f2;padding:.06rem .4rem}
 .flow-dialog button,.flow-dialog select{font-size:.85rem;padding:.36rem .66rem;line-height:1.4;min-height:32px;width:auto}
 .flow-dialog button:disabled{cursor:default;opacity:.55}

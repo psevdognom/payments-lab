@@ -1,6 +1,6 @@
-export const services = {
+const services = {
   client: 'Браузер', web: 'Django API', postgres: 'PostgreSQL', relay: 'Relay', rabbit: 'RabbitMQ',
-  audit: 'Audit worker', redis: 'Redis', sqlite: 'SQLite', psp: 'Mock PSP', worker: 'Celery', mongo: 'MongoDB',
+  audit: 'Audit worker', redis: 'Redis', sqlite: 'SQLite', worker: 'Celery', mongo: 'MongoDB',
 }
 
 const actions = {
@@ -32,11 +32,6 @@ const actions = {
   job_failed: ['Ошибка воркера', 'Обработчик вернул ошибку. Проверьте ожидающие задания.'],
   exporting: ['Экспорт аудита', 'Воркер записывает документ по уникальному ID записи журнала.'],
   exported: ['Аудит сохранён', 'MongoDB подтвердила запись документа или наличие его копии.'],
-  psp_request: ['Обращение к PSP', 'Запрос отправлен в Mock PSP с UUID операции.'],
-  psp_result: ['Результат запроса к PSP', 'Результат на стороне клиента PSP. Таймаут оставляет исход неизвестным до сверки.'],
-  ledger_write: ['Обработка в реестре PSP', 'Результат POST в независимом реестре SQLite. Число запросов и списаний учитывается отдельно.'],
-  ledger_read: ['Сверка с реестром PSP', 'Провайдер проверил сохранённый результат по UUID.'],
-  delayed: ['PSP задерживает ответ', 'Провайдер уже сохранил результат, но имитирует медленный ответ.'],
   callback_send: ['Доставка webhook', 'Провайдер отправил подписанное событие в Django.'],
   callback_retry: ['Повтор доставки webhook', 'Провайдер не получил подтверждение и повторит отправку.'],
   callback_done: ['Webhook доставлен', 'Сервер подтвердил приём события.'],
@@ -58,23 +53,35 @@ export const jobs = {
   review: 'Нужна ручная сверка', confirmations: 'Подтверждения',
 }
 
-export function title(event) {
-  const { action, data } = event
-  if (['step', 'transition', 'history'].includes(action)) return data.reason || actions[action][0]
-  if (action === 'psp_request') return data.method + ' ' + data.route
-  if (action === 'psp_result' && data.error_type?.includes('Timeout')) return 'Таймаут PSP'
-  const jobAction = ['scheduled', 'relay_read', 'published', 'received', 'job_finished', 'job_failed'].includes(action)
-  const suffix = data.status_code ? ' · ' + data.status_code : jobAction && jobs[data.kind] ? ' · ' + jobs[data.kind] : ''
-  return (actions[action]?.[0] || action) + suffix
-}
+export function flowLabels(provider) {
+  const names = { ...services, psp: provider }
+  const labels = {
+    ...actions,
+    psp_request: ['Запрос к ' + provider, 'Запрос отправлен в API ' + provider + '.'],
+    psp_result: ['Ответ ' + provider, 'Результат запроса к ' + provider + '. После таймаута исход уточняется при сверке.'],
+    ledger_write: ['Запись в реестре ' + provider, 'Результат POST в независимом реестре SQLite.'],
+    ledger_read: ['Сверка с реестром ' + provider, 'Проверяем статус операции по её идентификатору.'],
+    delayed: [provider + ' задерживает ответ', 'Результат уже сохранён. Стенд имитирует медленный ответ.'],
+  }
 
-export function explanation(event) {
-  return event.data.message || actions[event.action]?.[1] || event.data.reason
-}
+  function title({ action, data }) {
+    if (['step', 'transition', 'history'].includes(action)) return data.reason || labels[action][0]
+    if (action === 'psp_request') return data.method + ' ' + data.route
+    if (action === 'psp_result' && data.error_type?.includes('Timeout')) return 'Таймаут · ' + provider
+    const jobAction = ['scheduled', 'relay_read', 'published', 'received', 'job_finished', 'job_failed'].includes(action)
+    const suffix = data.provider_status || data.status_code || (jobAction && jobs[data.kind])
+    return (labels[action]?.[0] || action) + (suffix ? ' · ' + suffix : '')
+  }
 
-export function route(event) {
-  const { source, target } = event
-  return services[source] + (source === target ? '' : ' → ' + services[target])
+  function explanation(event) {
+    return event.data.message || labels[event.action]?.[1] || event.data.reason
+  }
+
+  function route({ source, target }) {
+    return names[source] + (source === target ? '' : ' → ' + names[target])
+  }
+
+  return { services: names, title, explanation, route }
 }
 
 export function clock(timestamp) {

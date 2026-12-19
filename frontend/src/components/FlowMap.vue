@@ -1,8 +1,7 @@
 <script setup>
 import { computed, onMounted, onScopeDispose, ref } from 'vue'
-import { services } from '../flowLabels'
 
-const props = defineProps({ event: Object, visited: Set, duration: Number, paused: Boolean })
+const props = defineProps({ services: Object, event: Object, visited: Set, duration: Number, paused: Boolean })
 defineEmits(['select'])
 const media = window.matchMedia('(max-width: 740px)')
 const compact = ref(media.matches)
@@ -66,7 +65,8 @@ const active = computed(() => {
         <rect x="-73" y="-26" width="146" height="52" rx="10"/>
         <path :d="symbols[name] || symbols.db" transform="translate(-62 -11) scale(.89)" stroke="currentColor"
               stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" fill="none" />
-        <text fill="currentColor" x="12" y="5" text-anchor="middle">{{ services[name] }}</text>
+        <text fill="currentColor" x="12" y="5" text-anchor="middle"
+          :font-size="services[name].length > 11 ? 12 : undefined">{{ services[name] }}</text>
       </g>
     </svg>
   </div>

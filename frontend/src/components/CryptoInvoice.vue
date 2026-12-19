@@ -108,7 +108,7 @@ async function sendTransfer() {
 
 <template>
   <section class="crypto-invoice" aria-labelledby="crypto-invoice-title">
-    <h3 id="crypto-invoice-title">Учебный криптосчёт</h3>
+    <h3 id="crypto-invoice-title">Учебный счёт · {{ invoice.asset }}</h3>
     <p role="status">{{ labels[invoice.status] }}</p>
     <template v-if="invoice.destination">
       <dl class="account topup-identifiers">
@@ -128,7 +128,7 @@ async function sendTransfer() {
     </template>
   </section>
   <dialog ref="wallet" class="mock-wallet" aria-labelledby="mock-wallet-title" @close="walletClosed">
-    <h2 id="mock-wallet-title">Тестовый кошелёк</h2>
+    <h2 id="mock-wallet-title">Тестовый кошелёк · {{ invoice.asset }}</h2>
     <form @submit.prevent="sendTransfer">
       <label for="wallet-destination">Тестовый адрес</label>
       <input id="wallet-destination" class="code" :value="invoice.destination" readonly>

@@ -11,7 +11,7 @@ worker_context = ContextVar("flow_worker", default={})
 FIELDS = frozenset("""
     request_id job_id kind generation queue message_id entry_id step_id wallet_activity_id
     method route status_code duration_ms error_type delay_seconds due publish_after
-    amount currency scenario provider asset network units broker_fault buyer_id merchant_id
+    amount currency scenario provider provider_reference provider_status asset network units broker_fault buyer_id merchant_id
     state from_state reason outcome event_id deliveries signature_valid attempt posts debits
     available_delta reserved_delta merchant_delta expires_at transfer_id confirmations required
     changed_fields scope idempotency action result remaining retry_after status error

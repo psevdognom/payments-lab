@@ -101,3 +101,8 @@
   .topup-workspace { grid-template-columns: minmax(0, 1fr); }
   #topups-page section { padding: 1rem; }
 }
+@media (max-width: 540px) {
+  .topup-detail-heading + dl.topup-identifiers { grid-template-columns: minmax(0, 1fr); gap: 0.1rem; }
+  .topup-detail-heading + dl.topup-identifiers dt { font-size: 0.85rem; }
+  .topup-detail-heading + dl.topup-identifiers dd + dt { margin-top: 0.5rem; }
+}

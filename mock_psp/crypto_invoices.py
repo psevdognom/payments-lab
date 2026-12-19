@@ -29,6 +29,8 @@ def _snapshot(row, timestamp):
     transfer_at = row["transfer_at"]
     confirmations = min(required, max(0, (timestamp - transfer_at) // crypto.CONFIRMATION_SECONDS)) if transfer_at else 0
     data.update(
+        invoice_id=uuid.uuid5(uuid.NAMESPACE_URL, "lab-invoice/" + row["topup_id"]).hex,
+        required_confirmations=required,
         destination=crypto.destination(row["topup_id"], network), confirmations=confirmations,
         status=crypto.invoice_status(
             row["expires_at"], row["transfer_id"], confirmations, network, expired=timestamp >= row["expires_at"],

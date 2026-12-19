@@ -2,11 +2,11 @@
 import { computed, nextTick, onMounted, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { panelActivity, request, url } from '../api'
 import { money, shortId } from '../format'
-import { clock, explanation, jobs, route, title } from '../flowLabels'
+import { clock, flowLabels, jobs } from '../flowLabels'
 import FlowMap from './FlowMap.vue'
 import '../flow.css'
 
-const props = defineProps({ run: Object, kind: String, buyer: String, canOpenWallet: Boolean })
+const props = defineProps({ run: Object, kind: String, buyer: String, providerName: String, networkLabels: Object, canOpenWallet: Boolean })
 const emit = defineEmits(['close', 'wallet'])
 const dialog = ref()
 const list = ref()
@@ -42,6 +42,9 @@ const duration = computed(() => {
 })
 const current = computed(() => context.value || rows.value[index.value] || rows.value.at(-1))
 const operation = computed(() => snapshot.value?.operation)
+const provider = computed(() => operation.value?.provider_name || props.providerName || (topup ? 'Провайдер' : 'Mock PSP'))
+const network = computed(() => props.networkLabels?.[operation.value?.crypto_network])
+const labels = computed(() => flowLabels(provider.value))
 const activity = computed(() => topup ? [] : Object.values(panelActivity.value))
 const visited = computed(() => new Set([...rows.value, ...activity.value].flatMap(e => [e.source, e.target])))
 const pending = computed(() => snapshot.value?.pending ?? [])
@@ -60,7 +63,7 @@ function waitText(job) {
   const seconds = Math.ceil((Date.parse(job.due) - now.value) / 1000)
   const stages = { received: 'в работе', published: 'в очереди', exporting: 'запись в MongoDB',
     recovery: 'резервная проверка', publish_failed: 'сбой публикации', job_failed: 'ошибка обработки',
-    broker_wait: 'повтор публикации', unknown: 'нет связи с PSP' }
+    broker_wait: 'повтор публикации', unknown: 'нет связи с ' + provider.value }
   let label = jobs[job.kind] || job.kind
   if (job.kind === 'psp') return job.method + ' ' + job.route + ' · ждём ответ'
   if (job.kind === 'confirmations') return label + ' ' + job.confirmations + '/' + job.required
@@ -196,6 +199,7 @@ onScopeDispose(() => {
               <span v-if="operation">{{ money(operation.amount, operation.currency) }}</span>
             </h2>
             <div class="flow-summary">
+              <strong v-if="topup">{{ provider }}<template v-if="network && operation.crypto_asset === 'USDT'"> · {{ network }}</template></strong>
               <span class="code" v-if="run.id" :title="run.id">{{ shortId(run.id) }}</span>
               <span role="status">{{ status }}</span>
             </div>
@@ -203,7 +207,7 @@ onScopeDispose(() => {
           <button v-if="canOpenWallet" class="flow-wallet" @click="emit('wallet')">Открыть тестовый кошелёк</button>
           <button class="flow-exit" aria-label="Закрыть схему" @click="dialog.close()">×</button>
         </div>
-        <FlowMap :event="current" :visited="visited" :duration="duration" :paused="paused" @select="service" />
+        <FlowMap :services="labels.services" :event="current" :visited="visited" :duration="duration" :paused="paused" @select="service" />
         <div class="flow-toolbar">
           <button :class="{ following: mode === 'live' && !paused }" @click="follow">{{ snapshot?.live ? '● Сейчас' : 'К итогу' }}</button>
           <button :disabled="index <= 0" aria-label="Предыдущий шаг" @click="select(rows[index-1])">‹</button>
@@ -218,7 +222,7 @@ onScopeDispose(() => {
         <div v-if="error || snapshot?.partial || snapshot?.sources.psp === false || pending.length" class="flow-waits">
           <button v-if="error" @click="load">{{ error }} Повторить</button>
           <span v-if="snapshot?.partial">Неполная история · доступны сохранённые записи</span>
-          <span v-if="snapshot?.sources.psp === false">Реестр PSP недоступен</span>
+          <span v-if="snapshot?.sources.psp === false">Реестр {{ provider }} недоступен</span>
           <b v-if="pending.length">Сейчас</b>
           <button v-for="(job,i) in pending" :key="job.job_id ?? i"
              @click="inspect({ id:'pending', action:'pending', source:job.source || 'postgres',
@@ -235,22 +239,22 @@ onScopeDispose(() => {
               <button v-for="item in rows" :key="item.id" :aria-pressed="current?.id === item.id"
                 :data-outcome="item.outcome" @click="select(item)">
                 <span class="flow-icon">{{ symbols[item.outcome] }}</span>
-                <span><strong>{{ title(item) }}</strong><small>{{ route(item) }}</small></span>
+                <span><strong>{{ labels.title(item) }}</strong><small>{{ labels.route(item) }}</small></span>
                 <time>{{ clock(item.created) }}</time>
               </button>
               <p v-if="!rows.length" class="muted">{{ snapshot ? 'Нет сохранённых событий.' : 'Загрузка…' }}</p>
             </div>
           </div>
           <div v-if="current" class="flow-inspector">
-            <div class="flow-caption"><strong>{{ route(current) }}</strong>
+            <div class="flow-caption"><strong>{{ labels.route(current) }}</strong>
               <small v-if="current.data.duration_ms != null">{{ current.data.duration_ms }} мс</small>
             </div>
             <div class="flow-tabs">
               <button v-for="(label, key) in tabs" :key="key" :aria-pressed="tab === key" @click="tab = key">{{ label }}</button>
             </div>
             <div class="flow-content">
-              <strong>{{ current.action === 'pending' ? current.data.message : title(current) }}</strong>
-              <p v-if="tab === 'info'">{{ explanation(current) }}</p>
+              <strong>{{ current.action === 'pending' ? current.data.message : labels.title(current) }}</strong>
+              <p v-if="tab === 'info'">{{ labels.explanation(current) }}</p>
               <pre v-else>{{ JSON.stringify(tab === 'logs' ? trace : details, null, 2) }}</pre>
             </div>
           </div>

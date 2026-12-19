@@ -15,6 +15,7 @@ from sentry_sdk.integrations.logging import LoggingIntegration
 request_id = ContextVar("request_id", default=None)
 LEVELS = {name: getattr(logging, name) for name in ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")}
 FIELDS = (
+    "provider", "provider_reference", "provider_status",
     "request_id", "payment_id", "topup_id", "job_id", "event_id", "entry_id", "trace_id",
     "state", "from_state", "to_state", "outcome", "reason", "action", "generation", "job_kind",
     "queue", "attempt", "delay_seconds", "status_code", "duration_ms", "http_method", "route", "error_type",

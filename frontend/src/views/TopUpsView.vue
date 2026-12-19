@@ -26,9 +26,10 @@ const selectedId = computed(() => typeof route.query.id === 'string' ? route.que
 const ready = computed(() => Boolean(options.value && (!administrator || options.value.buyers.some(item => String(item.id) === buyer.value))))
 const amount = ref(12500)
 const currency = ref('RUB')
-const provider = ref('mock')
+const method = ref('paypal')
 const caseIndex = ref(0)
-const asset = ref('')
+const asset = computed(() => options.value?.crypto_networks[method.value] ? method.value : '')
+const provider = computed(() => asset.value ? 'crypto' : method.value)
 const network = ref('')
 const networks = computed(() => options.value?.crypto_networks[asset.value] || [])
 const key = ref(crypto.randomUUID())
@@ -48,7 +49,6 @@ async function loadOptions() {
     const { data } = await request(url('/api/topup-options/', { lab: lab ? '1' : undefined }), { signal: controller.signal })
     if (controller.signal.aborted) return
     options.value = data
-    asset.value = Object.keys(data.crypto_networks)[0]
     if (administrator && buyer.value && !ready.value) await selectBuyer('')
   } catch (error) {
     if (!controller.signal.aborted) optionsError.value = error.message
@@ -106,9 +106,15 @@ watch([ready, buyer, selectedId], () => {
 }, { immediate: true })
 
 function providerLabel(item) {
-  const label = options.value.providers[item.provider]
-  return item.crypto_asset ? label + ' · ' + item.crypto_asset : label
+  return item.crypto_asset === 'USDT'
+    ? item.provider_name + ' · ' + options.value.crypto_network_labels[item.crypto_network]
+    : item.provider_name
 }
+
+const flowProvider = computed(() => {
+  const item = flow.value?.body || rows.value.find(row => row.id === flow.value?.id) || detail.value
+  return item && (item.provider_name || options.value.crypto_asset_labels[item.crypto_asset] || options.value.providers[item.provider])
+})
 
 function scenarioLabel(item) {
   if (item.broker_fault && item.broker_fault !== 'none') return options.value.broker_faults[item.broker_fault]
@@ -119,7 +125,7 @@ const labResult = computed(() => {
   const item = detail.value
   if (!item || (item.crypto_invoice && item.state !== 'succeeded')) return ''
   if (item.history.some(step => step.kind === 'credit')) return money(item.amount, item.currency) + ' зачислено после сверки.'
-  if (item.state === 'declined') return 'PSP подтвердил отказ. По этой заявке зачисления нет.'
+  if (item.state === 'declined') return providerLabel(item) + ' · отказ подтверждён. По этой заявке зачисления нет.'
   if (item.state === 'succeeded') return 'Заявка зачислена. Для этой операции сохранён итоговый статус.'
   return item.history.at(-1)?.kind === 'broker_wait'
     ? 'Заявка ждёт повторной публикации в RabbitMQ.'
@@ -194,13 +200,13 @@ async function replay(conflict) {
 </script>
 
 <template>
-  <FlowDialog v-if="flow" :run="flow" kind="topups" :buyer="buyer"
+  <FlowDialog v-if="flow" :run="flow" kind="topups" :buyer="buyer" :provider-name="flowProvider" :network-labels="options.crypto_network_labels"
     :can-open-wallet="Boolean(detail?.id === flow.id && wallet?.canOpen)"
     @wallet="wallet?.openWallet()" @close="flow = null" />
   <div id="topups-page">
     <h1>{{ heading }}</h1>
     <div class="topup-intro">
-      <p class="muted">Тестовые операции через Mock PSP{{ administrator ? '' : ' для ' + session.account.display_name }}</p>
+      <p class="muted">Тестовые операции{{ administrator ? '' : ' для ' + session.account.display_name }} · без реальных переводов</p>
       <RouterLink v-if="administrator" :to="{ name: 'panel' }">К платежам</RouterLink>
       <RouterLink v-else-if="lab" :to="{ name: 'topups' }">Все пополнения</RouterLink>
       <RouterLink v-else :to="{ name: 'topupLab' }">Тестирование пополнений</RouterLink>
@@ -246,28 +252,24 @@ async function replay(conflict) {
               </div>
               <p id="amount-unit" class="muted form-help">В копейках или центах</p>
 
-              <label for="topup-provider">Тестовый провайдер</label>
-              <select id="topup-provider" v-model="provider">
-                <option v-for="(label, code) in options.providers" :key="code" :value="code">{{ label }}</option>
+              <label for="topup-provider">Провайдер</label>
+              <select id="topup-provider" v-model="method">
+                <option v-for="code in ['paypal', 'skrill', 'wise']" :key="code" :value="code">{{ options.providers[code] }}</option>
+                <optgroup label="Криптовалюты">
+                  <option v-for="(label, code) in options.crypto_asset_labels" :key="code" :value="code">{{ label }}</option>
+                </optgroup>
+                <option value="mock">{{ options.providers.mock }}</option>
               </select>
 
-              <div v-if="provider === 'crypto'" class="pair">
-                <div>
-                  <label for="crypto-asset">Актив</label>
-                  <select id="crypto-asset" v-model="asset">
-                    <option v-for="(_, item) in options.crypto_networks" :key="item">{{ item }}</option>
-                  </select>
-                </div>
-                <div>
-                  <label for="crypto-network">Сеть</label>
-                  <select id="crypto-network" v-model="network" required>
-                    <option v-for="item in networks" :key="item" :value="item">{{ options.crypto_network_labels[item] }}</option>
-                  </select>
-                </div>
+              <div v-if="asset">
+                <label for="crypto-network">Сеть</label>
+                <select id="crypto-network" v-model="network" required>
+                  <option v-for="item in networks" :key="item" :value="item">{{ options.crypto_network_labels[item] }}</option>
+                </select>
               </div>
 
               <fieldset v-else class="topup-cases">
-                <legend>{{ lab ? 'Вариант проверки' : 'Сценарий Mock PSP' }}</legend>
+                <legend>{{ lab ? 'Вариант проверки' : 'Сценарий' }} · {{ options.providers[provider] }}</legend>
                 <label v-for="(item, index) in options.cases" :key="item.scenario + item.fault" class="topup-case">
                   <input v-model="caseIndex" type="radio" name="scenario" :value="index">
                   <span><strong>{{ item.label }}</strong><small>{{ item.help }}</small></span>
@@ -294,10 +296,16 @@ async function replay(conflict) {
           <template v-if="detail">
             <div class="topup-detail-heading">
               <strong>{{ money(detail.amount, detail.currency) }}</strong>
-              <span class="topup-state" :data-state="detail.state" role="status">{{ options.states[detail.state] }}</span>
+              <span class="topup-state" :data-state="detail.state" role="status">{{ detail.state_label }}</span>
             </div>
             <dl class="account topup-identifiers">
               <dt>Провайдер</dt><dd>{{ providerLabel(detail) }}</dd>
+              <template v-if="detail.provider_reference">
+                <dt>ID {{ detail.provider_name }}</dt><dd class="code">{{ detail.provider_reference }}</dd>
+              </template>
+              <template v-if="detail.provider_status">
+                <dt>Статус {{ detail.provider_name }}</dt><dd class="code">{{ detail.provider_status }}</dd>
+              </template>
               <dt>Сценарий</dt><dd>{{ scenarioLabel(detail) }}</dd>
               <dt>UUID</dt><dd class="code">{{ detail.id }}</dd>
               <dt>Ключ запроса</dt><dd class="code">{{ detail.key }}</dd>
@@ -309,7 +317,7 @@ async function replay(conflict) {
             <p v-if="lab && labResult" class="topup-run-result" role="status">{{ labResult }}</p>
             <ol class="topup-timeline" aria-label="Хронология пополнения">
               <li v-for="(step, index) in detail.history" :key="index">
-                <strong>{{ options.steps[step.kind] }}</strong>
+                <strong>{{ step.label || options.steps[step.kind] }}</strong>
                 <time :datetime="step.created">{{ time(step.created) }}</time>
                 <p>{{ step.reason }}</p>
               </li>
@@ -341,7 +349,7 @@ async function replay(conflict) {
                   <button class="flow-open" :aria-label="'Ход пополнения ' + item.id" @click="selectItem(item.id); openFlow(item.id)">Ход</button></td>
                 <td>{{ dateTime(item.created) }}</td><td>{{ money(item.amount, item.currency) }}</td>
                 <td>{{ providerLabel(item) }}</td><td>{{ scenarioLabel(item) }}</td>
-                <td><span class="topup-state" :data-state="item.state">{{ options.states[item.state] }}</span></td>
+                <td><span class="topup-state" :data-state="item.state">{{ item.state_label }}</span></td>
               </tr>
             </tbody>
           </table>

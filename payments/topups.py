@@ -95,9 +95,9 @@ def execute(job):
 def _record_crypto_progress(invoice, snapshot, *, expired):
     events = []
     if invoice.expires_at is None:
-        events.append((TopUpStep.Kind.INVOICE_READY, "Mock PSP выпустил счёт"))
+        events.append((TopUpStep.Kind.INVOICE_READY, f"{crypto.ASSET_LABELS[invoice.asset]} · счёт готов"))
     if snapshot.transfer_id and not invoice.transfer_id:
-        events.append((TopUpStep.Kind.TRANSFER_SEEN, "Mock PSP обнаружил тестовый перевод"))
+        events.append((TopUpStep.Kind.TRANSFER_SEEN, f"{crypto.ASSET_LABELS[invoice.asset]} · обнаружен тестовый перевод"))
     required = crypto.REQUIRED_CONFIRMATIONS[invoice.network]
     if invoice.confirmations < required == snapshot.confirmations:
         events.append((TopUpStep.Kind.CRYPTO_CONFIRMED, f"Получено подтверждений · {required}/{required}"))
@@ -129,12 +129,16 @@ def finish(job_id, generation, result):
     snapshot = result.snapshot if isinstance(result, CryptoResult) else None
     topup.state = TopUpState.CHECKING
     topup.reason = result.reason
+    if result.provider_reference:
+        topup.provider_reference = result.provider_reference
+    if result.provider_status:
+        topup.provider_status = result.provider_status
     verified = invoice is None or (snapshot and snapshot.status == "confirmed")
     if job.kind == VERIFY and result.outcome == TopUpState.SUCCEEDED and verified:
         try:
             balances.fund(topup.buyer, topup.currency, topup.amount)
         except balances.BalanceLimitExceeded:
-            topup.reason = "PSP подтвердил оплату. Достигнут предел баланса"
+            topup.reason = f"{topup.provider_name} · оплата подтверждена. Достигнут предел баланса"
             log_event(log, logging.WARNING, "topup_balance_limit", "Top-up reached the balance limit",
                       topup_id=str(topup.pk), job_id=job.pk, generation=generation)
         else:
@@ -144,10 +148,11 @@ def finish(job_id, generation, result):
     elif job.kind == VERIFY and invoice and snapshot and result.outcome == TopUpState.EXPIRED:
         topup.state = TopUpState.EXPIRED
 
-    topup.save(update_fields=["state", "reason"])
+    topup.save(update_fields=["state", "reason", "provider_reference", "provider_status"])
     flow.record(topup, "worker", "postgres", "transition",
                 "error" if topup.state in (TopUpState.DECLINED, TopUpState.EXPIRED) else "ok",
                 from_state=previous_state, state=topup.state, reason=topup.reason, result=result.outcome,
+                provider_reference=topup.provider_reference or None, provider_status=topup.provider_status or None,
                 confirmations=snapshot.confirmations if snapshot else None)
     kind = TopUpStep.Kind.SUBMIT if job.kind == SUBMIT else TopUpStep.Kind.VERIFY
     if not invoice or job.kind == SUBMIT or (not snapshot and previous_reason != topup.reason):

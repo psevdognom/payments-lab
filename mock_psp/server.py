@@ -4,20 +4,23 @@ import hmac
 import json
 import logging
 import os
+import re
 import sqlite3
 import threading
 import time
 import uuid
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
 
 import requests
 import sentry_sdk
 
 from infrastructure.observability import configure_logging, init_sentry, log_event, service_name
-from payments.provider_codes import DEFAULT_TOPUP_PROVIDER, TOPUP_PROVIDER_LABELS
+from payments import crypto
+from payments.provider_codes import DEFAULT_TOPUP_PROVIDER, SKRILL_CHECKOUT, TOPUP_PROVIDER_LABELS, WISE_QUOTES
 
-from . import crypto_invoices, flow
+from . import crypto_invoices, flow, providers
 
 LEDGER = os.getenv("LEDGER_PATH", "ledger.sqlite3")
 SECRET = os.getenv("WEBHOOK_SECRET", "change-this-local-lab-secret")
@@ -51,6 +54,7 @@ def initialize():
         columns = connection.execute("PRAGMA table_info(topups)")
         if not any(column["name"] == "provider" for column in columns):
             connection.execute("ALTER TABLE topups ADD COLUMN provider TEXT NOT NULL DEFAULT 'mock'")
+        providers.initialize(connection)
         crypto_invoices.initialize(connection)
         flow.initialize(connection)
 
@@ -96,8 +100,8 @@ def submit_topup(topup_id, data):
         row = connection.execute("SELECT * FROM topups WHERE topup_id=?", (topup_id,)).fetchone()
         if row is None:
             connection.execute(
-                "INSERT INTO topups(topup_id,amount,currency,scenario,provider,state) VALUES (?,?,?,?,?,?)",
-                (topup_id, *details, state),
+                "INSERT INTO topups(topup_id,amount,currency,scenario,provider,state,provider_reference) "
+                "VALUES (?,?,?,?,?,?,?)", (topup_id, *details, state, providers.reference(provider)),
             )
         else:
             if details != (row["amount"], row["currency"], row["scenario"], row["provider"]):
@@ -173,11 +177,16 @@ class Handler(BaseHTTPRequestHandler):
     def log_error(self, fmt, *args):
         log_event(log, logging.WARNING, "psp_http_rejected", "Mock PSP rejected malformed HTTP")
 
-    def request_data(self):
+    def request_data(self, *, form=False):
         size = int(self.headers.get("Content-Length", "0"))
         if not 0 < size <= 2048:
             raise ValueError
-        data = json.loads(self.rfile.read(size))
+        raw = self.rfile.read(size)
+        if form:
+            if self.headers.get_content_type() != "application/x-www-form-urlencoded":
+                raise ValueError
+            return providers.parameters(raw.decode())
+        data = json.loads(raw)
         if not isinstance(data, dict):
             raise ValueError
         return data
@@ -190,13 +199,14 @@ class Handler(BaseHTTPRequestHandler):
         return data
 
     def reply(self, code, payload, **operation):
-        body = json.dumps(payload).encode()
+        plain = isinstance(payload, str)
+        body = (payload if plain else json.dumps(payload)).encode()
         level = logging.WARNING if code >= 500 or code in (400, 409, 429) else logging.INFO
-        log_event(log, level, "psp_http_response", "Mock PSP produced response", status_code=code,
-                  http_method=self.command, state=payload.get("state"), **operation)
+        log_event(log, level, "psp_http_response", "Provider response", status_code=code,
+                  http_method=self.command, state=None if plain else payload.get("state"), **operation)
         try:
             self.send_response(code)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", "text/plain" if plain else "application/json")
             self.send_header("Content-Length", str(len(body)))
             if code == 429:
                 self.send_header("Retry-After", "4")
@@ -221,7 +231,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.reply(200, data)
             return
-        if self.path.startswith("/crypto/invoices/"):
+        if self.path.startswith(("/paypal/", "/wise/", "/skrill/")):
+            self.provider_request()
+            return
+        if self.path.startswith("/crypto/"):
             self.crypto_invoice()
             return
         try:
@@ -247,7 +260,10 @@ class Handler(BaseHTTPRequestHandler):
             flow.record(LEDGER, operation, identifier, "delayed", "wait", delay_seconds=3)
 
     def do_POST(self):
-        if self.path.startswith("/crypto/invoices/"):
+        if self.path.startswith(("/paypal/", "/wise/", "/skrill/")):
+            self.provider_request()
+            return
+        if self.path.startswith("/crypto/"):
             self.crypto_invoice()
             return
         if self.path.startswith("/topups/"):
@@ -284,26 +300,91 @@ class Handler(BaseHTTPRequestHandler):
             time.sleep(3)
         self.reply(code, payload, topup_id=topup_id, route="/topups/{topup_id}")
 
-    def crypto_invoice(self):
-        prefix = "/crypto/invoices/"
-        suffix = "/transfer"
-        transfer = self.command == "POST" and self.path.endswith(suffix)
-        identifier = self.path[len(prefix):-len(suffix)] if transfer else self.path[len(prefix):]
-        route = prefix + "{topup_id}" + (suffix if transfer else "")
+    def provider_request(self):
+        post = self.command == "POST"
+        slow = False
         try:
-            topup_id = str(uuid.UUID(identifier))
+            url = urlsplit(self.path)
+            with closing(connect()) as db, db:
+                if post:
+                    data = self.request_data(form=url.path == SKRILL_CHECKOUT)
+                    if url.path == WISE_QUOTES:
+                        topup_id = str(uuid.UUID(self.headers.get("X-External-Correlation-Id", "")))
+                        code, payload = providers.quote(db, topup_id, data)
+                        self.reply(code, payload, topup_id=topup_id, provider="wise", route=WISE_QUOTES)
+                        return
+                    topup_id, details = providers.submission(db, url.path, self.headers, data)
+                    code, row, slow = submit_topup(topup_id, details)
+                    if code == 409:
+                        self.ledger_event("topups", topup_id, code, row)
+                        self.reply(code, row, topup_id=topup_id)
+                        return
+                    code = 201 if row["provider"] == "paypal" and row["posts"] == 1 else 200
+                else:
+                    row = providers.lookup(db, url.path, providers.parameters(url.query))
+                    if row is None:
+                        self.reply(404, {"error": "not_found"})
+                        return
+                    topup_id, code = row["topup_id"], 200
+            status, payload = providers.receipt(row, created=post)
+        except (KeyError, ValueError, TypeError):
+            self.reply(400, {"error": "invalid_request"})
+            return
+        except sqlite3.Error:
+            self.reply(503, {"error": "unavailable"})
+            return
+        observation = dict(row, provider_status=status)
+        if post:
+            observation.pop("state")
+        self.ledger_event("topups", topup_id, code, observation, slow)
+        if slow:
+            time.sleep(3)
+        self.reply(code, payload, topup_id=topup_id, provider=row["provider"])
+
+    def crypto_invoice(self):
+        route = "/crypto/invoices/{topup_id}"
+        post = self.command == "POST"
+        try:
+            data = self.request_data() if post else {}
+            scoped = re.fullmatch(r"/crypto/v1/([a-z]+)/([a-z]+)/invoices(?:/([0-9a-f-]+)(/transfers)?)?", self.path)
+            if scoped:
+                asset, network, identifier, transfer = scoped.groups()
+                asset = asset.upper()
+                if network not in crypto.NETWORKS_BY_ASSET.get(asset, ()) or post != (not identifier or bool(transfer)):
+                    raise ValueError
+                route = f"/crypto/v1/{asset.lower()}/{network}/invoices"
+                if identifier:
+                    route += "/{topup_id}" + (transfer or "")
+                topup_id = str(uuid.UUID(identifier or data["order_id"]))
+                if post and self.headers.get("Idempotency-Key") != topup_id:
+                    raise ValueError
+                if not identifier and (data["asset"], data["network"]) != (asset, network):
+                    raise ValueError
+            else:
+                # Compatibility with workers using the original invoice URLs.
+                legacy = re.fullmatch(r"/crypto/invoices/([0-9a-f-]+)(/transfer)?", self.path)
+                if not legacy or (legacy[2] and not post):
+                    raise ValueError
+                topup_id, transfer = str(uuid.UUID(legacy[1])), legacy[2]
+                route += transfer or ""
             with closing(connect()) as ledger, ledger:
-                if self.command == "GET":
+                if scoped and identifier:
+                    _, invoice = crypto_invoices.lookup(ledger, topup_id)
+                    if (invoice.get("asset"), invoice.get("network")) != (asset, network):
+                        self.reply(404, {"error": "invoice_missing"}, route=route)
+                        return
+                if not post:
                     code, payload = crypto_invoices.lookup(ledger, topup_id)
                 elif transfer:
-                    code, payload = crypto_invoices.send_transfer(ledger, topup_id, self.request_data())
+                    code, payload = crypto_invoices.send_transfer(ledger, topup_id, data)
                 else:
-                    code, payload = crypto_invoices.create(ledger, topup_id, self.request_data())
-        except (KeyError, ValueError, TypeError):
+                    code, payload = crypto_invoices.create(ledger, topup_id, data)
+        except (KeyError, ValueError, TypeError, AttributeError):
             self.reply(400, {"error": "invalid_crypto_request"}, route=route)
             return
-        self.ledger_event("topups", topup_id, code, payload)
-        self.reply(code, payload, topup_id=topup_id, route=route)
+        self.ledger_event("topups", topup_id, code, dict(payload, provider_reference=payload.get("invoice_id"),
+                                                       provider_status=payload.get("status")))
+        self.reply(code, payload, topup_id=topup_id, route=route, provider=payload.get("asset"))
 
 
 class PSPServer(ThreadingHTTPServer):
