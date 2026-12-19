@@ -66,6 +66,8 @@ function openWallet() {
   recordWalletEvent('opened', dialogId)
 }
 
+defineExpose({ openWallet, canOpen: computed(() => remaining.value && !receipt.value && !sending.value) })
+
 function walletClosed() {
   if (!dialogId) return
   recordWalletEvent('closed', dialogId)

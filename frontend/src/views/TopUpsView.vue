@@ -5,9 +5,13 @@ import { request, session, url } from '../api'
 import { dateTime, money, shortId, time } from '../format'
 import { usePolling } from '../usePolling'
 import CryptoInvoice from '../components/CryptoInvoice.vue'
+import FlowDialog from '../components/FlowDialog.vue'
+import { useFlow } from '../useFlow'
 import '../topups.css'
 
 const route = useRoute()
+const { flow, openFlow, traceSubmission } = useFlow()
+const wallet = ref()
 const router = useRouter()
 const lab = route.meta.lab
 const administrator = session.value.administrator
@@ -86,6 +90,7 @@ const detailPoll = usePolling(async signal => {
 })
 
 watch([ready, buyer], () => {
+  flow.value = null
   rows.value = []
   balances.value = {}
   journalLoaded.value = false
@@ -129,7 +134,7 @@ function refresh() {
 
 function postOrder(body, orderKey) {
   if (administrator) body.buyer_id = buyer.value
-  return request(endpoint, { body, key: orderKey, signal: controller.signal })
+  return traceSubmission(body, () => request(endpoint, { body, key: orderKey, signal: controller.signal }))
 }
 
 async function createTopUp() {
@@ -189,6 +194,9 @@ async function replay(conflict) {
 </script>
 
 <template>
+  <FlowDialog v-if="flow" :run="flow" kind="topups" :buyer="buyer"
+    :can-open-wallet="Boolean(detail?.id === flow.id && wallet?.canOpen)"
+    @wallet="wallet?.openWallet()" @close="flow = null" />
   <div id="topups-page">
     <h1>{{ heading }}</h1>
     <div class="topup-intro">
@@ -294,7 +302,8 @@ async function replay(conflict) {
               <dt>UUID</dt><dd class="code">{{ detail.id }}</dd>
               <dt>Ключ запроса</dt><dd class="code">{{ detail.key }}</dd>
             </dl>
-            <CryptoInvoice v-if="detail.crypto_invoice" :key="buyer + ':' + detail.id"
+            <button type="button" class="flow-open" @click="openFlow(detail.id)">Схема пополнения</button>
+            <CryptoInvoice v-if="detail.crypto_invoice" ref="wallet" :key="buyer + ':' + detail.id"
               :invoice="detail.crypto_invoice" :payment-id="detail.id" :buyer-id="buyer" :lab="lab"
               :networks="options.crypto_networks" :network-labels="options.crypto_network_labels" @refresh="refresh" />
             <p v-if="lab && labResult" class="topup-run-result" role="status">{{ labResult }}</p>
@@ -328,7 +337,8 @@ async function replay(conflict) {
             <thead><tr><th scope="col">Заявка</th><th scope="col">Дата</th><th scope="col">Сумма</th><th scope="col">Провайдер</th><th scope="col">Сценарий</th><th scope="col">Статус</th></tr></thead>
             <tbody>
               <tr v-for="item in rows" :key="item.id">
-                <td><button type="button" :title="item.id" :aria-label="'Заявка ' + item.id" :aria-pressed="item.id === selectedId" @click="selectItem(item.id)">{{ shortId(item.id) }}</button></td>
+                <td><button type="button" :title="item.id" :aria-label="'Заявка ' + item.id" :aria-pressed="item.id === selectedId" @click="selectItem(item.id)">{{ shortId(item.id) }}</button>
+                  <button class="flow-open" :aria-label="'Ход пополнения ' + item.id" @click="selectItem(item.id); openFlow(item.id)">Ход</button></td>
                 <td>{{ dateTime(item.created) }}</td><td>{{ money(item.amount, item.currency) }}</td>
                 <td>{{ providerLabel(item) }}</td><td>{{ scenarioLabel(item) }}</td>
                 <td><span class="topup-state" :data-state="item.state">{{ options.states[item.state] }}</span></td>

@@ -206,3 +206,27 @@ class Receipt(models.Model):
     deliveries = models.PositiveIntegerField(default=1)
     state = models.CharField(max_length=16)
     created = models.DateTimeField(auto_now_add=True)
+
+
+class FlowEvent(models.Model):
+    payment = models.ForeignKey(Payment, null=True, related_name="flow_events", on_delete=models.CASCADE)
+    topup = models.ForeignKey(TopUp, null=True, related_name="flow_events", on_delete=models.CASCADE)
+    created = models.DateTimeField(default=timezone.now)
+    source = models.CharField(max_length=16)
+    target = models.CharField(max_length=16)
+    action = models.CharField(max_length=48)
+    outcome = models.CharField(max_length=16)
+    data = models.JSONField(default=dict)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(payment__isnull=False, topup__isnull=True)
+                | models.Q(payment__isnull=True, topup__isnull=False),
+                name="flow_has_one_operation",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["payment", "id"], name="payment_flow_cursor"),
+            models.Index(fields=["topup", "id"], name="topup_flow_cursor"),
+        ]

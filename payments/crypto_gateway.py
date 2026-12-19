@@ -1,6 +1,5 @@
 import re
 from dataclasses import dataclass
-from time import monotonic
 
 import requests
 from django.conf import settings
@@ -25,14 +24,15 @@ def _request(topup, action, *, body=None):
     endpoint = f"{settings.PSP_URL}/crypto/invoices/{topup.pk}"
     if action == "transfer":
         endpoint += "/transfer"
-    started = monotonic()
     fields = {"topup_id": str(topup.pk), "action": action, "provider": "crypto"}
+    route = "/crypto/invoices/{topup_id}" + ("/transfer" if action == "transfer" else "")
+    started = gateway._start_request(fields, "POST" if body is not None else "GET", route, **(body or {}))
     try:
         response = requests.request(
             "POST" if body is not None else "GET", endpoint, json=body, timeout=(1, 1.5), allow_redirects=False,
         )
-        gateway._log_request(started, status_code=response.status_code, **fields)
         data = response.json()
+        gateway._log_request(started, status_code=response.status_code, **fields)
         return response.status_code, data if isinstance(data, dict) else {}
     except (requests.RequestException, ValueError) as error:
         gateway._log_request(started, error=error, **fields)

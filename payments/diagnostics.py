@@ -8,7 +8,8 @@ from .tasks import audit_client
 
 def psp_record(payment_id):
     try:
-        response = requests.get(f"{settings.PSP_URL}/charges/{payment_id}", timeout=(1, 1.5), allow_redirects=False)
+        response = requests.get(f"{settings.PSP_URL}/charges/{payment_id}", timeout=(1, 1.5),
+                                headers={"X-Lab-Diagnostics": "1"}, allow_redirects=False)
         if response.status_code == 404:
             return "missing", None
         if response.status_code != 200:

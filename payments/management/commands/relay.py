@@ -17,6 +17,7 @@ from kombu.serialization import dumps
 
 from infrastructure.observability import log_event
 from infrastructure.rabbit import rabbit_client
+from payments import flow
 from payments.models import Job, TopUpStep
 from payments.tasks import consume
 
@@ -61,10 +62,22 @@ async def _publish_job(*, job_id, job_kind, queue_name, **operation):
                   error_type=type(error).__name__, **attributes)
         raise PublishFailed from error
     log_event(log, logging.INFO, "outbox_publish_confirmed", "RabbitMQ confirmed outbox publication", **attributes)
+    return message.headers["id"]
+
+
+def publish_one(publish):
+    try:
+        return _publish_one(publish)
+    except PublishFailed as error:
+        # A real publication failure rolls back the relay transaction.
+        if hasattr(error, "trace_fields"):
+            operation, fields = error.trace_fields
+            flow.record(operation, "relay", "rabbit", "publish_failed", "error", **fields)
+        raise
 
 
 @transaction.atomic
-def publish_one(publish):
+def _publish_one(publish):
     now = timezone.now()
     job = (Job.objects.select_for_update(skip_locked=True)
            .filter(done=False, due__lte=now, publish_after__lte=now)
@@ -78,6 +91,8 @@ def publish_one(publish):
         operation = {"topup_id": str(job.topup_id)}
     else:
         operation = {"payment_id": str(job.payment_id)}
+    queue = "audit" if job.kind == "audit" else "payments"
+    fields = dict(job_id=job.pk, kind=job.kind, generation=job.generation, queue=queue)
     fault_stage = topup is not None and topup.broker_fault == job.kind
     if fault_stage and not topup.steps.filter(kind=TopUpStep.Kind.BROKER_WAIT).exists():
         stage = "отправка в PSP" if job.kind == "submit" else "сверка с PSP"
@@ -87,13 +102,23 @@ def publish_one(publish):
         )
         job.publish_after = now + timedelta(seconds=6)
         job.save(update_fields=["publish_after"])
+        flow.record(operation, "relay", "rabbit", "broker_wait", "wait", **fields,
+                    delay_seconds=6, publish_after=job.publish_after.isoformat())
         transaction.on_commit(partial(log_event, log, logging.WARNING, "topup_broker_retry_scheduled",
                                       "Simulated RabbitMQ failure delayed top-up", job_id=job.pk,
                                       job_kind=job.kind, delay_seconds=6, **operation))
         return True
 
-    publish(job_id=job.pk, job_kind=job.kind, **operation,
-            queue_name="audit" if job.kind == "audit" else "payments")
+    flow.record(operation, "relay", "postgres", "relay_read", **fields)
+    started = time.monotonic()
+    try:
+        message_id = publish(job_id=job.pk, job_kind=job.kind, **operation, queue_name=queue)
+    except PublishFailed as error:
+        error.trace_fields = operation, {**fields, "error_type": type(error.__cause__).__name__,
+                                         "duration_ms": round((time.monotonic() - started) * 1000)}
+        raise
+    flow.record(operation, "relay", "rabbit", "published", **fields, message_id=message_id,
+                duration_ms=round((time.monotonic() - started) * 1000))
     if fault_stage and not topup.steps.filter(kind=TopUpStep.Kind.BROKER_RETRY).exists():
         topup.steps.create(
             kind=TopUpStep.Kind.BROKER_RETRY,

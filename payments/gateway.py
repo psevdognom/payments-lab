@@ -7,13 +7,25 @@ from django.conf import settings
 
 from infrastructure.observability import log_event
 
+from . import flow
 from .provider_codes import DEFAULT_TOPUP_PROVIDER
 
 log = logging.getLogger(__name__)
 
 
+def _start_request(fields, method, route, **payload):
+    source = "web" if fields["action"] == "transfer" else "worker"
+    flow.record(fields, source, "psp", "psp_request", "active", method=method, route=route,
+                kind=fields["action"], **payload)
+    return monotonic()
+
+
 def _log_request(started, *, status_code=None, error=None, **fields):
     level = logging.WARNING if error or status_code == 429 or (status_code and status_code >= 500) else logging.INFO
+    target = "web" if fields["action"] == "transfer" else "worker"
+    flow.record(fields, "psp", target, "psp_result", "error" if error or status_code >= 400 else "ok",
+                status_code=status_code, duration_ms=round((monotonic() - started) * 1000),
+                kind=fields["action"], result=fields.get("outcome"), error_type=type(error).__name__ if error else None)
     log_event(log, level, "psp_request", "PSP request completed", status_code=status_code,
               error_type=type(error).__name__ if error else None,
               duration_ms=round((monotonic() - started) * 1000), **fields)
@@ -28,8 +40,9 @@ class Result:
 
 def contact(payment, action):
     endpoint = f"{settings.PSP_URL}/charges/{payment.pk}"
-    started = monotonic()
     fields = {"payment_id": str(payment.pk), "action": action, "generation": payment.generation}
+    started = _start_request(fields, "POST" if action == "charge" else "GET", "/charges/{payment_id}",
+                             amount=payment.amount, currency=payment.currency, scenario=payment.scenario)
     try:
         if action == "charge":
             response = requests.post(endpoint, json={
@@ -64,8 +77,10 @@ def contact(payment, action):
 
 def submit_topup(topup, *, provider):
     endpoint = f"{settings.PSP_URL}/topups/{topup.pk}"
-    started = monotonic()
     fields = {"topup_id": str(topup.pk), "action": "submit", "provider": provider}
+    started = _start_request(fields, "POST", "/topups/{topup_id}", provider=provider,
+                             amount=topup.amount, currency=topup.currency, scenario=topup.scenario,
+                             idempotency="topup_id")
     try:
         response = requests.post(
             endpoint,
@@ -86,8 +101,8 @@ def submit_topup(topup, *, provider):
 
 def verify_topup(topup, *, provider):
     endpoint = f"{settings.PSP_URL}/topups/{topup.pk}"
-    started = monotonic()
     fields = {"topup_id": str(topup.pk), "action": "verify", "provider": provider}
+    started = _start_request(fields, "GET", "/topups/{topup_id}", provider=provider)
     try:
         response = requests.get(endpoint, timeout=(1, 1.5), allow_redirects=False)
         _log_request(started, status_code=response.status_code, **fields)

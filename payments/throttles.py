@@ -36,10 +36,14 @@ class MerchantThrottle(BaseThrottle):
                 window=60,
             )
         except RedisError as exc:
+            request.limit_trace = {"result": "unavailable"}
             log_event(log, logging.WARNING, "rate_limiter_unavailable", "Redis rate limiter failed",
                       error_type=type(exc).__name__)
             raise RateLimiterUnavailable() from exc
 
+        request.limit_trace = {"result": "allowed" if self.result.allowed else "limited",
+                               "remaining": self.result.remaining, "limit": self.result.limit,
+                               "retry_after": self.result.retry_after}
         if not self.result.allowed:
             log_event(log, logging.WARNING, "rate_limit_exceeded", "Merchant payment list rate limit exceeded",
                       delay_seconds=self.result.retry_after)

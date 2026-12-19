@@ -1,0 +1,61 @@
+body:has(.flow-dialog[open]){overflow:hidden}
+.flow-open{margin:.4rem 0 .4rem .4rem;font-size:.86rem;font-weight:650;background:#e2f2ed;border-color:#a7cbbb}
+.flow-open:before{content:"⇄";margin-right:.4em}
+.flow-dialog{width:min(1140px,96vw);max-width:none;max-height:96dvh;border:none;color:var(--ink);border-radius:18px;padding:0;box-shadow:0 16px 80px #07191555}
+.flow-dialog::backdrop{background:#0a1c1b99;backdrop-filter:blur(4px)}
+.flow-shell{height:min(920px,94dvh);min-height:570px;display:flex;flex-direction:column}
+.flow-heading,.flow-toolbar,.flow-caption,.flow-waits,.flow-summary,.flow-tabs{display:flex;align-items:center;gap:.65rem}
+.flow-heading{padding:1rem 1.4rem;flex-wrap:wrap}
+.flow-heading>div{flex:1}
+.flow-heading h2{margin:0 0 .3rem;line-height:1.25}
+.flow-heading h2 span{color:var(--green);margin-left:.5rem}
+.flow-summary{color:var(--muted);font-size:.88rem}
+.flow-summary .code{border-radius:5px;background:#eff5f2;padding:.06rem .4rem}
+.flow-dialog button,.flow-dialog select{font-size:.85rem;padding:.36rem .66rem;line-height:1.4;min-height:32px;width:auto}
+.flow-dialog button:disabled{cursor:default;opacity:.55}
+.flow-dialog .flow-exit{border:none;background:#eef4f0;font-size:1.55rem;padding:0;width:36px;height:36px;border-radius:50%}
+.flow-dialog .flow-wallet,.flow-dialog .following{background:var(--green);color:white}
+.flow-toolbar{padding:.7rem 1.2rem;border-bottom:1px solid var(--line);gap:.35rem;flex-wrap:wrap}
+.flow-toolbar button:not(.following),.flow-toolbar select{border-color:#d4e1db;background:#fff}
+.flow-toolbar button:not(.following):hover{background:#ecf6ef}
+.flow-count{margin-left:auto;font: .83rem monospace;color:var(--muted)}
+.flow-waits{padding:.4rem 1.25rem;font-size:.8rem;background:#fffaeb;color:#745009;overflow:auto;white-space:nowrap}
+.flow-waits button{font-size:inherit;background:#fff2c7;color:inherit;border:1px solid #f1dd9e;padding:.15rem .5rem;border-radius:12px;min-height:26px}
+.flow-workspace{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr)}
+.flow-log,.flow-inspector{display:flex;min-height:0;flex-direction:column}
+.flow-log{border-right:1px solid var(--line)}
+.flow-caption{padding:.7rem 1.2rem;min-height:3.35rem;font-size:.94rem}
+.flow-caption strong{flex:1}
+.flow-caption button{font-size:.75rem;min-height:24px;padding:.15rem .45rem}
+.flow-entries,.flow-content{overflow:auto;overscroll-behavior:contain;flex:1;min-height:0}
+.flow-entries p{padding:0 1.2rem}
+.flow-entries button{display:grid;width:100%;grid-template-columns:24px 1fr auto;gap:.75rem;text-align:left;align-items:center;padding:.65rem 1.1rem;background:white;color:var(--ink);border:none;border-radius:0;border-top:1px solid #edf2f0;overflow-wrap:anywhere}
+.flow-entries button:focus-visible{outline-offset:-3px}
+.flow-entries button[aria-pressed=true]{background:#e1f4ed;box-shadow:inset 4px 0 var(--green)}
+.flow-entries small{display:block;color:var(--muted);margin-top:.12rem;font-size:.75rem}
+.flow-entries time{font: .75rem monospace;color:var(--muted)}
+.flow-icon{font-size:.88rem;line-height:24px;border-radius:50%;color:#00644f;text-align:center;background:#d4efe4}
+[data-outcome=error] .flow-icon{color:#a32e20;background:#ffe3db}
+[data-outcome=wait] .flow-icon{color:#775516;background:#fff0c4}
+[data-outcome=active] .flow-icon{color:#1a60ad;background:#d8ebff}
+.flow-tabs{padding:0 1rem;border-bottom:1px solid var(--line)}
+.flow-tabs button{border:0;border-bottom:2px solid transparent;background:none;color:var(--muted);border-radius:0}
+.flow-tabs button[aria-pressed=true]{color:var(--green);border-color:var(--green);font-weight:650}
+.flow-content{font-size:.9rem;padding:1rem 1.25rem;overflow-wrap:anywhere}
+.flow-content pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#132f30;color:#b3f7da;border-radius:10px;padding:1rem;font: .82rem/1.65 'IBM Plex Mono',monospace}
+@media(max-width:740px){
+  .flow-dialog{width:100vw;max-height:100dvh;border-radius:0;margin:0}
+  .flow-shell{height:100dvh;min-height:660px}
+  .flow-workspace{grid-template-columns:100%;grid-template-rows:1fr 1.05fr}
+  .flow-log{border-right:none;border-bottom:1px solid var(--line)}
+  .flow-heading,.flow-caption,.flow-toolbar,.flow-waits{padding:.45rem .65rem}
+  .flow-heading h2{font-size:1rem}
+  .flow-summary,.flow-tabs button,.flow-toolbar button,.flow-toolbar select{font-size:.74rem}
+  .flow-toolbar button,.flow-toolbar select{padding:.28rem .42rem}
+  .flow-heading .flow-wallet{order:3;width:100%}
+  .flow-caption{min-height:2rem;font-size:.83rem;padding-block:.25rem}
+  .flow-entries button{padding:.4rem .65rem;gap:.35rem;font-size:.8rem}
+  .flow-entries time{font-size:.68rem}
+  .flow-content{padding:.55rem .7rem;font-size:.8rem}
+  .flow-content pre{font-size:.72rem;margin:.3rem 0}
+}

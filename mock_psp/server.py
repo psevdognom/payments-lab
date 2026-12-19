@@ -17,7 +17,7 @@ import sentry_sdk
 from infrastructure.observability import configure_logging, init_sentry, log_event, service_name
 from payments.provider_codes import DEFAULT_TOPUP_PROVIDER, TOPUP_PROVIDER_LABELS
 
-from . import crypto_invoices
+from . import crypto_invoices, flow
 
 LEDGER = os.getenv("LEDGER_PATH", "ledger.sqlite3")
 SECRET = os.getenv("WEBHOOK_SECRET", "change-this-local-lab-secret")
@@ -52,6 +52,7 @@ def initialize():
         if not any(column["name"] == "provider" for column in columns):
             connection.execute("ALTER TABLE topups ADD COLUMN provider TEXT NOT NULL DEFAULT 'mock'")
         crypto_invoices.initialize(connection)
+        flow.initialize(connection)
 
 
 def charge(payment_id, data):
@@ -124,6 +125,8 @@ def send_next():
         body = json.dumps(payload, separators=(",", ":")).encode()
         stamp = str(int(time.time()))
         signature = hmac.new(SECRET.encode(), stamp.encode() + b"." + body, hashlib.sha256).hexdigest()
+        flow.record(LEDGER, "payments", event["payment_id"], "callback_send", "active",
+                    event_id=event["event_id"], remaining=event["remaining"], attempt=event["failures"] + 1)
         try:
             response = requests.post(CALLBACK, data=body, timeout=2, headers={
                 "Content-Type": "application/json", "X-Timestamp": stamp, "X-Signature": signature,
@@ -131,12 +134,16 @@ def send_next():
             response.raise_for_status()
         except requests.RequestException as error:
             delay = min(60, 2 ** min(6, event["failures"]))
+            flow.record(LEDGER, "payments", event["payment_id"], "callback_retry", "error",
+                        event_id=event["event_id"], delay_seconds=delay, error_type=type(error).__name__)
             log_event(log, logging.WARNING, "webhook_delivery_failed", "Mock PSP webhook delivery will be retried",
                       payment_id=event["payment_id"], event_id=event["event_id"], error_type=type(error).__name__,
                       attempt=event["failures"] + 1, delay_seconds=delay)
             connection.execute("UPDATE callbacks SET due=?,failures=failures+1 WHERE event_id=?",
                                (time.time() + delay, event["event_id"]))
         else:
+            flow.record(LEDGER, "payments", event["payment_id"], "callback_done",
+                        event_id=event["event_id"], remaining=event["remaining"] - 1, status_code=response.status_code)
             connection.execute("UPDATE callbacks SET remaining=remaining-1,due=? WHERE event_id=?",
                                (time.time() + 1, event["event_id"]))
             log_event(log, logging.INFO, "webhook_delivered", "Mock PSP delivered webhook",
@@ -199,18 +206,45 @@ class Handler(BaseHTTPRequestHandler):
             log_event(log, logging.DEBUG, "psp_client_disconnected", "Mock PSP client disconnected", **operation)
 
     def do_GET(self):
+        if self.path.startswith("/internal/flow/"):
+            try:
+                operation, identifier, cursor = self.path[len("/internal/flow/"):].split("/")
+                if operation not in ("payments", "topups") or not cursor.isdigit() or len(cursor) > 18:
+                    raise ValueError
+                with closing(connect()) as db:
+                    data = flow.read(db, operation, str(uuid.UUID(identifier)), int(cursor))
+            except ValueError:
+                self.reply(404, {"error": "invalid flow"})
+                return
+            except sqlite3.Error:
+                self.reply(503, {"error": "unavailable"})
+                return
+            self.reply(200, data)
+            return
         if self.path.startswith("/crypto/invoices/"):
             self.crypto_invoice()
             return
         try:
             if self.path.startswith("/topups/"):
                 topup_id = self.identifier("/topups/")
-                self.reply(*lookup_topup(topup_id), topup_id=topup_id, route="/topups/{topup_id}")
+                code, payload = lookup_topup(topup_id)
+                self.ledger_event("topups", topup_id, code, payload)
+                self.reply(code, payload, topup_id=topup_id, route="/topups/{topup_id}")
             else:
                 payment_id = self.identifier("/charges/")
-                self.reply(*lookup(payment_id), payment_id=payment_id, route="/charges/{payment_id}")
+                code, payload = lookup(payment_id)
+                self.ledger_event("payments", payment_id, code, payload)
+                self.reply(code, payload, payment_id=payment_id, route="/charges/{payment_id}")
         except ValueError:
             self.reply(404, {"error": "unknown resource"})
+
+    def ledger_event(self, operation, identifier, code, payload, slow=False):
+        if self.headers.get("X-Lab-Diagnostics") == "1":
+            return
+        flow.record(LEDGER, operation, identifier, "ledger_read" if self.command == "GET" else "ledger_write",
+                    "error" if code >= 400 else "ok", payload=payload, status_code=code, method=self.command)
+        if slow:
+            flow.record(LEDGER, operation, identifier, "delayed", "wait", delay_seconds=3)
 
     def do_POST(self):
         if self.path.startswith("/crypto/invoices/"):
@@ -226,6 +260,7 @@ class Handler(BaseHTTPRequestHandler):
         except (KeyError, ValueError, TypeError):
             self.reply(400, {"error": "invalid charge"})
             return
+        self.ledger_event("payments", payment_id, code, payload, slow)
         if slow:
             log_event(log, logging.WARNING, "psp_response_delayed", "Mock PSP simulates a payment timeout",
                       payment_id=payment_id)
@@ -242,6 +277,7 @@ class Handler(BaseHTTPRequestHandler):
         except (KeyError, ValueError, TypeError):
             self.reply(400, {"error": "invalid topup"})
             return
+        self.ledger_event("topups", topup_id, code, payload, slow)
         if slow:
             log_event(log, logging.WARNING, "psp_response_delayed", "Mock PSP simulates a top-up timeout",
                       topup_id=topup_id)
@@ -266,6 +302,7 @@ class Handler(BaseHTTPRequestHandler):
         except (KeyError, ValueError, TypeError):
             self.reply(400, {"error": "invalid_crypto_request"}, route=route)
             return
+        self.ledger_event("topups", topup_id, code, payload)
         self.reply(code, payload, topup_id=topup_id, route=route)
 
 

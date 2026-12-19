@@ -1,5 +1,6 @@
 from django.db import transaction
 
+from . import flow
 from .models import Job, WalletActivity
 
 
@@ -16,4 +17,9 @@ def record(topup, actor_id, kind, *, dialog_id=None, http_status=None, outcome="
         )
         if not created:
             return
-    Job.objects.create(wallet_activity=activity, kind="audit")
+    flow.record(topup, "client", "web", "wallet", "error" if http_status and http_status >= 400 else "ok",
+                kind=kind, wallet_activity_id=activity.pk, status_code=http_status, result=outcome,
+                transfer_id=transfer_id)
+    job = Job.objects.create(wallet_activity=activity, kind="audit")
+    flow.record(topup, "web", "postgres", "scheduled", "wait", job_id=job.pk, kind=job.kind,
+                queue="audit", due=job.due.isoformat(), wallet_activity_id=activity.pk)

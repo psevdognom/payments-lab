@@ -15,14 +15,17 @@ export class ApiError extends Error {
     this.status = response.status
     this.data = data
     this.retryAfter = Number(response.headers.get('Retry-After')) || 0
+    this.requestId = response.headers.get('X-Request-ID')
   }
 }
 
 export const session = shallowRef(null)
+export const panelActivity = shallowRef({})
 let sessionRequest
 
 export function loadSession() {
   sessionRequest ??= request('/api/session/').then(({ data }) => {
+    if (session.value?.username !== data.username || !data.authenticated) panelActivity.value = {}
     session.value = data
     return data
   }).finally(() => {
@@ -62,6 +65,14 @@ export async function request(path, { body, key, signal, keepalive } = {}) {
     throw new Error('Не удалось связаться со стендом.')
   }
   const data = response.headers.get('Content-Type')?.includes('application/json') ? await response.json() : null
+  const limit = response.headers.get('X-Lab-Limit')
+  if (!signal?.aborted && (limit || data?.cache?.result)) {
+    const name = limit ? 'limit' : 'cache'
+    panelActivity.value = { ...panelActivity.value, [name]: {
+      id: name, created: new Date().toISOString(), source: 'web', target: 'redis', action: name,
+      data: { ...(limit ? JSON.parse(limit) : data.cache), request_id: response.headers.get('X-Request-ID') },
+    } }
+  }
   if (!response.ok) {
     if (response.status === 403 && session.value?.authenticated && path !== '/api/session/') {
       await loadSession().catch(() => {})

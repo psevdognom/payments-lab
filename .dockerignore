@@ -1,0 +1,8 @@
+.env
+.git
+.idea
+env/
+**/__pycache__/
+**/.DS_Store
+frontend/dist/
+frontend/node_modules/

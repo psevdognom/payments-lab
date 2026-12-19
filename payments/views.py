@@ -19,6 +19,7 @@ from django.db.models.functions import JSONObject
 from django.http import FileResponse, Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import ensure_csrf_cookie
@@ -31,7 +32,7 @@ from rest_framework.views import APIView
 
 from infrastructure.observability import log_event
 
-from . import balances, crypto, crypto_gateway, diagnostics, services, topups, wallet_activity
+from . import balances, crypto, crypto_gateway, diagnostics, flow, flow_report, services, topups, wallet_activity
 from .forms import ProfileForm, StatisticsFilter
 from .models import (
     AccountBalance, BrokerFault, CURRENCIES, Payment, Profile, Role, Scenario, State, TopUp, TopUpState, TopUpStep,
@@ -106,21 +107,25 @@ def payment_page(rows, number):
         raise Http404("Страница платежей не найдена") from error
 
 
-def recent_count(account, rows):
+def recent_count(account, rows, trace):
     key = f"lab:payments:total:{account.pk}"
     try:
         value = cache.get(key)
     except RedisError as error:
+        trace["result"] = "fallback"
         log_event(log, logging.WARNING, "redis_unavailable", "Redis panel cache read failed",
                   action="panel_count_read", error_type=type(error).__name__)
         return rows.count()
     if value is not None:
+        trace["result"] = "hit"
         return value
 
+    trace.update(result="miss", ttl=5)
     total = rows.count()
     try:
         cache.set(key, total, timeout=5)
     except RedisError as error:
+        trace["result"] = "write_failed"
         log_event(log, logging.WARNING, "redis_unavailable", "Redis panel cache write failed",
                   action="panel_count_write", error_type=type(error).__name__)
     return total
@@ -285,8 +290,10 @@ class PanelAPIView(SPAAPIView):
         can_create = administrator or is_buyer(request.user)
         rows = visible_payments(request.user)
         page = payment_page(ordered_payments(rows), request.query_params.get("page", 1)) if administrator else None
+        cache_trace = {}
         return Response({
-            "total": page.paginator.count if page else recent_count(request.user.profile, rows),
+            "total": page.paginator.count if page else recent_count(request.user.profile, rows, cache_trace),
+            "cache": cache_trace,
             "page": {"number": page.number, "pages": page.paginator.num_pages} if page else None,
             "scenarios": dict(Scenario.choices),
             "states": dict(State.choices),
@@ -371,12 +378,55 @@ class PaymentDiagnosticsAPIView(SPAAPIView):
         })
 
 
+def order_response(operation, created, serializer, started):
+    status = 201 if created else 200
+    data = serializer(operation).data
+    flow.record(operation, "web", "client", "response", status_code=status, state=operation.state,
+                duration_ms=round((timezone.now() - started).total_seconds() * 1000))
+    return Response(data, status=status)
+
+
+def conflict_response(error, order, started):
+    operation = error.operation
+    data = {"code": "idempotency_conflict", "detail": str(error)}
+    if operation is not None:
+        # The service resolved this operation inside the caller's buyer/key scope.
+        data["operation_id"] = str(operation.pk)
+        detail = {k: v for k, v in order.items() if k in ("amount", "currency", "scenario", "provider", "broker_fault")}
+        flow.record(operation, "client", "web", "request", at=started, method="POST", **detail)
+        flow.record(operation, "web", "postgres", "conflict", "error", idempotency="conflict",
+                    changed_fields=", ".join(k for k, v in detail.items() if getattr(operation, k) != v))
+        flow.record(operation, "web", "client", "response", "error", status_code=409, state=operation.state)
+    return Response(data, status=409)
+
+
+class PaymentFlowAPIView(SPAAPIView):
+    def get(self, request, payment_id):
+        payment = get_object_or_404(visible_payments(request.user), pk=payment_id)
+        return Response(flow_report.report(payment, request.query_params.get("cursor")))
+
+
+class TopUpFlowAPIView(SPAAPIView):
+    permission_classes = [HasTopUpAccess]
+
+    def get(self, request, topup_id):
+        topup = get_object_or_404(TopUp.objects.select_related("crypto_invoice"),
+                                  pk=topup_id, buyer=balance_owner(request))
+        return Response(flow_report.report(topup, request.query_params.get("cursor")))
+
+
 @method_decorator(never_cache, name="dispatch")
 class PaymentsAPIView(APIView):
     name = "Payments"
     http_method_names = ["get", "post", "options"]
     permission_classes = [HasPaymentAccess]
     throttle_classes = [MerchantThrottle]
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        if hasattr(request, "limit_trace"):
+            response["X-Lab-Limit"] = json.dumps(request.limit_trace)
+        return response
 
     def get(self, request):
         rows = ordered_payments(visible_payments(request.user))
@@ -387,6 +437,7 @@ class PaymentsAPIView(APIView):
         return Response(PaymentView(rows, many=True).data)
 
     def post(self, request):
+        started = timezone.now()
         administrator = is_lab_admin(request.user)
         if not administrator and request.user.profile.role != Role.BUYER:
             return Response({"detail": "Создание платежа доступно покупателю"}, status=403)
@@ -399,16 +450,16 @@ class PaymentsAPIView(APIView):
         if not administrator:
             order["buyer"] = request.user.profile
         try:
-            payment, created = services.create_payment(key, **order)
+            payment, created = services.create_payment(key, submitted_at=started, **order)
         except balances.InsufficientFunds as error:
             log_event(log, logging.INFO, "payment_insufficient_funds", "Payment rejected for insufficient funds")
             return Response({"code": "insufficient_funds", "detail": str(error)}, status=409)
         except services.Conflict as error:
             log_event(log, logging.WARNING, "payment_idempotency_conflict", "Payment idempotency conflict")
-            return Response({"code": "idempotency_conflict", "detail": str(error)}, status=409)
+            return conflict_response(error, order, started)
         if not created:
             log_event(log, logging.INFO, "payment_replayed", "Payment request replayed", payment_id=str(payment.pk))
-        return Response(PaymentView(payment).data, status=201 if created else 200)
+        return order_response(payment, created, PaymentView, started)
 
 
 @method_decorator(never_cache, name="dispatch")
@@ -438,6 +489,7 @@ class TopUpsAPIView(APIView):
         return Response(TopUpView(rows[:PAYMENTS_PAGE_SIZE], many=True).data)
 
     def post(self, request):
+        started = timezone.now()
         key = request.headers.get("Idempotency-Key", "")
         if not IDEMPOTENCY_KEY.fullmatch(key):
             return Response({"detail": INVALID_KEY}, status=400)
@@ -448,15 +500,15 @@ class TopUpsAPIView(APIView):
         if not administrator:
             order["buyer"] = request.user.profile
         try:
-            topup, created = topups.create_topup(key, **order)
+            topup, created = topups.create_topup(key, submitted_at=started, **order)
         except topups.InvalidCryptoTopUp as error:
             return Response({"detail": str(error)}, status=400)
         except services.Conflict as error:
             log_event(log, logging.WARNING, "topup_idempotency_conflict", "Top-up idempotency conflict")
-            return Response({"code": "idempotency_conflict", "detail": str(error)}, status=409)
+            return conflict_response(error, order, started)
         if not created:
             log_event(log, logging.INFO, "topup_replayed", "Top-up request replayed", topup_id=str(topup.pk))
-        return Response(TopUpView(topup).data, status=201 if created else 200)
+        return order_response(topup, created, TopUpView, started)
 
 
 @method_decorator(never_cache, name="dispatch")
@@ -598,11 +650,16 @@ class PSPWebhookAPIView(APIView):
             return Response(status=403)
         form = Callback(data=request.data)
         form.is_valid(raise_exception=True)
+        flow.record({"payment_id": form.validated_data["payment_id"]}, "psp", "web", "webhook",
+                    signature_valid=True, event_id=str(form.validated_data["event_id"]),
+                    state=form.validated_data["state"], method="POST", route="/api/webhooks/psp/")
         try:
             fresh = services.accept_event(form.validated_data)
         except Payment.DoesNotExist:
             return Response(status=404)
         except services.Conflict as error:
+            flow.record({"payment_id": form.validated_data["payment_id"]}, "web", "psp", "webhook_conflict",
+                        "error", status_code=409, reason=str(error))
             log_event(log, logging.WARNING, "webhook_conflict", "Webhook delivery conflicted with payment state",
                       event_id=str(form.validated_data["event_id"]), payment_id=str(form.validated_data["payment_id"]),
                       state=str(form.validated_data["state"]), reason=str(error))

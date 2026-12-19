@@ -4,7 +4,10 @@ import { useRoute } from 'vue-router'
 import { request, session, url } from '../api'
 import { integer, money, shortId, time } from '../format'
 import { usePolling } from '../usePolling'
+import { useFlow } from '../useFlow'
+import FlowDialog from '../components/FlowDialog.vue'
 
+const { flow, openFlow, traceSubmission } = useFlow()
 const route = useRoute()
 const administrator = computed(() => session.value?.administrator)
 const account = computed(() => session.value?.account)
@@ -116,7 +119,8 @@ async function submitPayment() {
   const body = { amount: amount.value, currency: currency.value, scenario: scenario.value, merchant_id: merchant.value }
   if (administrator.value) body.buyer_id = buyer.value
   try {
-    const { data, status } = await request('/api/payments/', { body, key: key.value, signal: actions.signal })
+    const { data, status } = await traceSubmission(body, () =>
+      request('/api/payments/', { body, key: key.value, signal: actions.signal }))
     if (actions.signal.aborted) return
     selected.value = data.id
     result.value = (status === 201 ? 'Платёж создан' : 'Повтор запроса · тот же платёж') + ' · ' + shortId(data.id)
@@ -150,6 +154,7 @@ async function reconcile() {
 </script>
 
 <template>
+  <FlowDialog v-if="flow" :run="flow" kind="payments" @close="flow = null" />
   <h1>Управление платежами</h1>
   <p class="muted">{{ administrator ? session.username + ' · Администратор' : account?.display_name + ' · ' + account?.role_label }}</p>
   <p v-if="panelError" class="errorlist" role="alert">{{ panelError }} <button @click="loadPanel">Повторить</button></p>
@@ -219,6 +224,7 @@ async function reconcile() {
           <div class="code">{{ selected || 'Выберите платёж в журнале.' }}</div>
           <p v-if="selected && !detail && !detailPoll.error.value" role="status">Загрузка истории…</p>
           <template v-if="detail">
+            <button type="button" class="flow-open" @click="openFlow(detail.id)">Ход платежа</button>
             <p>{{ counterparty(detail) }} · {{ panel.states[detail.state] }} · запросов списания {{ detail.charges }} · сверок {{ detail.checks }}</p>
             <ol><li v-for="(entry, index) in detail.history" :key="index">{{ time(entry.created) }} · {{ entry.reason }}</li></ol>
             <p v-if="detail.webhooks.length" class="muted">
@@ -245,7 +251,8 @@ async function reconcile() {
           </tr></thead>
           <tbody>
             <tr v-for="item in rows" :key="item.id">
-              <td><button :aria-pressed="item.id === selected" @click="selected = item.id">{{ shortId(item.id) }}</button></td>
+              <td><button :aria-pressed="item.id === selected" @click="selected = item.id">{{ shortId(item.id) }}</button>
+                <button class="flow-open" :aria-label="'Ход платежа ' + item.id" @click="selected = item.id; openFlow(item.id)">Ход</button></td>
               <td v-if="!isBuyer">{{ item.buyer?.display_name || '—' }}</td>
               <td v-if="administrator || isBuyer">{{ item.merchant.display_name }}</td>
               <td>{{ money(item.amount, item.currency) }}</td><td>{{ panel.scenarios[item.scenario] }}</td>
