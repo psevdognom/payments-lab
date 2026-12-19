@@ -20,8 +20,12 @@ log = logging.getLogger(__name__)
 
 @lru_cache(maxsize=1)
 def audit_client():
-    return MongoClient(settings.MONGO_URL, serverSelectionTimeoutMS=1500,
-                       connectTimeoutMS=1500, socketTimeoutMS=2000)
+    return MongoClient(
+        settings.MONGO_URL,
+        serverSelectionTimeoutMS=1500,
+        connectTimeoutMS=1500,
+        socketTimeoutMS=2000,
+    )
 
 
 @shared_task
@@ -36,29 +40,63 @@ def consume(job_id):
         elif job.payment_id is not None:
             fields["payment_id"] = str(job.payment_id)
         elif job.wallet_activity_id is not None:
-            fields.update(topup_id=str(job.wallet_activity.topup_id), wallet_activity_id=job.wallet_activity_id)
+            fields.update(
+                topup_id=str(job.wallet_activity.topup_id),
+                wallet_activity_id=job.wallet_activity_id,
+            )
         worker = flow.worker_for(job)
-        context = flow.worker_context.set(dict(job_id=job.pk, generation=job.generation, kind=job.kind,
-                                               message_id=consume.request.id))
+        context = flow.worker_context.set(
+            dict(
+                job_id=job.pk,
+                generation=job.generation,
+                kind=job.kind,
+                message_id=consume.request.id,
+            )
+        )
         try:
             flow.record(fields, Node.RABBIT, worker, Action.RECEIVED, queue=job.queue)
             _consume(job, fields)
-            flow.record(fields, worker, worker, Action.JOB_FINISHED, duration_ms=round((monotonic() - started) * 1000))
+            flow.record(
+                fields,
+                worker,
+                worker,
+                Action.JOB_FINISHED,
+                duration_ms=round((monotonic() - started) * 1000),
+            )
         except Exception as error:
-            flow.record(fields, worker, Node.MONGO if worker == Node.AUDIT else worker, Action.JOB_FAILED, FlowOutcome.ERROR,
-                        error_type=type(error).__name__, duration_ms=round((monotonic() - started) * 1000))
+            flow.record(
+                fields,
+                worker,
+                Node.MONGO if worker == Node.AUDIT else worker,
+                Action.JOB_FAILED,
+                FlowOutcome.ERROR,
+                error_type=type(error).__name__,
+                duration_ms=round((monotonic() - started) * 1000),
+            )
             raise
         finally:
             flow.worker_context.reset(context)
     except Exception:
-        log_event(log, logging.ERROR, *Events.JOB_FAILED, exc_info=True,
-                  duration_ms=round((monotonic() - started) * 1000), **fields)
+        log_event(
+            log,
+            logging.ERROR,
+            *Events.JOB_FAILED,
+            exc_info=True,
+            duration_ms=round((monotonic() - started) * 1000),
+            **fields
+        )
         raise
 
 
 def _consume(job, fields):
     if job.done:
-        flow.record(fields, flow.worker_for(job), Node.POSTGRES, Action.SKIPPED, FlowOutcome.SKIP)
+        flow.record(
+            fields,
+            flow.worker_for(job),
+            Node.POSTGRES,
+            Action.SKIPPED,
+            FlowOutcome.SKIP,
+        )
         log_event(log, logging.DEBUG, *Events.JOB_ALREADY_DONE, **fields)
         return
     if job.topup_id is not None:
@@ -67,26 +105,52 @@ def _consume(job, fields):
     if job.kind != JobKind.AUDIT:
         execute(job.pk)
         return
-    flow.record(fields, Node.AUDIT, Node.MONGO, Action.EXPORTING, FlowOutcome.ACTIVE, entry_id=job.entry_id,
-                wallet_activity_id=job.wallet_activity_id)
+    flow.record(
+        fields,
+        Node.AUDIT,
+        Node.MONGO,
+        Action.EXPORTING,
+        FlowOutcome.ACTIVE,
+        entry_id=job.entry_id,
+        wallet_activity_id=job.wallet_activity_id,
+    )
     if job.wallet_activity_id is not None:
         _export_wallet_activity(job, fields)
         return
     entry = job.entry
-    audit_client().payments.audit.update_one({"_id": entry.pk}, {"$setOnInsert": {
-        "payment_id": str(job.payment_id), "state": entry.state,
-        "reason": entry.reason, "created": entry.created,
-    }}, upsert=True)
+    audit_client().payments.audit.update_one(
+        {"_id": entry.pk},
+        {
+            "$setOnInsert": {
+                "payment_id": str(job.payment_id),
+                "state": entry.state,
+                "reason": entry.reason,
+                "created": entry.created,
+            }
+        },
+        upsert=True,
+    )
     Job.objects.filter(pk=job.pk).update(done=True)
-    flow.record(fields, Node.MONGO, Node.AUDIT, Action.EXPORTED, entry_id=entry.pk, state=entry.state, reason=entry.reason)
+    flow.record(
+        fields,
+        Node.MONGO,
+        Node.AUDIT,
+        Action.EXPORTED,
+        entry_id=entry.pk,
+        state=entry.state,
+        reason=entry.reason,
+    )
     log_event(log, logging.INFO, *Events.AUDIT_EXPORTED, entry_id=entry.pk, **fields)
 
 
 def _export_wallet_activity(job, fields):
     activity = job.wallet_activity
     document = {
-        "kind": activity.kind, "topup_id": str(activity.topup_id), "buyer_id": activity.topup.buyer_id,
-        "actor_id": activity.actor_id, "created": activity.created,
+        "kind": activity.kind,
+        "topup_id": str(activity.topup_id),
+        "buyer_id": activity.topup.buyer_id,
+        "actor_id": activity.actor_id,
+        "created": activity.created,
     }
     if activity.dialog_id is not None:
         document["dialog_id"] = str(activity.dialog_id)
@@ -95,8 +159,17 @@ def _export_wallet_activity(job, fields):
     if activity.transfer_id:
         document["transfer_id"] = activity.transfer_id
     audit_client().payments.wallet_activity.update_one(
-        {"_id": activity.pk}, {"$setOnInsert": document}, upsert=True,
+        {"_id": activity.pk},
+        {"$setOnInsert": document},
+        upsert=True,
     )
     Job.objects.filter(pk=job.pk).update(done=True)
-    flow.record(fields, Node.MONGO, Node.AUDIT, Action.EXPORTED, wallet_activity_id=activity.pk, kind=activity.kind)
+    flow.record(
+        fields,
+        Node.MONGO,
+        Node.AUDIT,
+        Action.EXPORTED,
+        wallet_activity_id=activity.pk,
+        kind=activity.kind,
+    )
     log_event(log, logging.INFO, *Events.WALLET_ACTIVITY_EXPORTED, **fields)

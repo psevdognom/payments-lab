@@ -1,4 +1,5 @@
 """Domain values and display labels. Safe to import without loading Django models."""
+
 from enum import StrEnum
 
 from django.db.models import TextChoices

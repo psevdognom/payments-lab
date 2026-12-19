@@ -18,7 +18,9 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         username = options["username"]
         display_name = options["display_name"].strip()
-        if username == ARCHIVE_USERNAME or username.startswith(("demo-buyer-", "demo-merchant-")):
+        if username == ARCHIVE_USERNAME or username.startswith(
+            ("demo-buyer-", "demo-merchant-")
+        ):
             raise CommandError(CommandErrors.RESERVED_USERNAME)
         try:
             get_user_model()._meta.get_field("username").clean(username, None)
@@ -28,4 +30,8 @@ class Command(BaseCommand):
             raise CommandError(str(error)) from error
         if password is None:
             raise CommandError(CommandErrors.ACCOUNT_EXISTS)
-        self.stdout.write(CommandText.CREDENTIALS.format(username=username, password=password, profile_id=profile.pk))
+        self.stdout.write(
+            CommandText.CREDENTIALS.format(
+                username=username, password=password, profile_id=profile.pk
+            )
+        )

@@ -16,6 +16,8 @@ class RateLimitTests(SimpleTestCase):
                 randint.return_value = jitter
                 script.return_value = (1, 60 + jitter)
 
-                self.assertEqual(service.check("counter"), RateLimitResult(True, 100, 99, 0))
+                self.assertEqual(
+                    service.check("counter"), RateLimitResult(True, 100, 99, 0)
+                )
                 randint.assert_called_with(0, 6)
                 script.assert_called_with(keys=["counter"], args=[60 + jitter])

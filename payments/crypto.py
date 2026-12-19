@@ -7,7 +7,11 @@ from .provider_codes import NETWORK_LABELS as NETWORK_LABELS
 from .provider_codes import InvoiceStatus
 
 ASSET_DECIMALS = {"USDT": 6, "BTC": 8, "ETH": 18}
-NETWORKS_BY_ASSET = {"USDT": ("ethereum", "tron"), "BTC": ("bitcoin",), "ETH": ("ethereum",)}
+NETWORKS_BY_ASSET = {
+    "USDT": ("ethereum", "tron"),
+    "BTC": ("bitcoin",),
+    "ETH": ("ethereum",),
+}
 REQUIRED_CONFIRMATIONS = {"bitcoin": 2, "ethereum": 3, "tron": 2}
 INVOICE_SECONDS = 120
 CONFIRMATION_SECONDS = 5
@@ -25,7 +29,7 @@ def quote_units(amount, currency, asset):
 
 def format_amount(units, asset):
     decimals = ASSET_DECIMALS[asset]
-    whole, fraction = divmod(int(units), 10 ** decimals)
+    whole, fraction = divmod(int(units), 10**decimals)
     return f"{whole}.{fraction:0{decimals}d}".rstrip("0").rstrip(".")
 
 
@@ -36,7 +40,7 @@ def parse_amount(amount, asset):
     decimals = ASSET_DECIMALS[asset]
     if len(fraction) > decimals:
         raise ValueError(Errors.AMOUNT_PRECISION.format(decimals=decimals))
-    units = int(whole) * 10 ** decimals + int(fraction.ljust(decimals, "0"))
+    units = int(whole) * 10**decimals + int(fraction.ljust(decimals, "0"))
     if units <= 0:
         raise ValueError(Errors.POSITIVE_AMOUNT)
     return units
@@ -50,5 +54,9 @@ def invoice_status(expires_at, transfer_id, confirmations, network, *, expired=F
     if expires_at is None:
         return InvoiceStatus.CREATING
     if transfer_id:
-        return InvoiceStatus.CONFIRMED if confirmations >= REQUIRED_CONFIRMATIONS[network] else InvoiceStatus.CONFIRMING
+        return (
+            InvoiceStatus.CONFIRMED
+            if confirmations >= REQUIRED_CONFIRMATIONS[network]
+            else InvoiceStatus.CONFIRMING
+        )
     return InvoiceStatus.EXPIRED if expired else InvoiceStatus.AWAITING_TRANSFER

@@ -13,12 +13,19 @@ class ProfileForm(forms.ModelForm):
 
 class StatisticsProfileField(forms.ModelChoiceField):
     def label_from_instance(self, profile):
-        return Labels.PROFILE.format(role=profile.get_role_display(), name=profile.display_name,
-                                     username=profile.user.username)
+        return Labels.PROFILE.format(
+            role=profile.get_role_display(),
+            name=profile.display_name,
+            username=profile.user.username,
+        )
 
 
 class StatisticsFilter(forms.Form):
     profile = StatisticsProfileField(
-        label=Labels.ACCOUNT, required=False, empty_label=Labels.ALL_ACCOUNTS,
-        queryset=Profile.objects.select_related("user").order_by("role", "display_name", "pk"),
+        label=Labels.ACCOUNT,
+        required=False,
+        empty_label=Labels.ALL_ACCOUNTS,
+        queryset=Profile.objects.select_related("user").order_by(
+            "role", "display_name", "pk"
+        ),
     )

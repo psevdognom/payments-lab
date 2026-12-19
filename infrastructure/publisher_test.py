@@ -1,10 +1,12 @@
 import aio_pika
 
+
 async def create_queue() -> None:
     connection = await aio_pika.connect_robust("amqp://lab:lab-local@localhost/")
     async with connection:
         channel = await connection.channel()
         await channel.declare_queue("hello", durable=True)
+
 
 async def main() -> None:
     await create_queue()
@@ -19,6 +21,8 @@ async def main() -> None:
             routing_key="hello",
         )
 
+
 if __name__ == "__main__":
     import asyncio
+
     asyncio.run(main())

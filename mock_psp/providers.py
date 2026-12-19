@@ -1,4 +1,5 @@
 """Local checkout and transfer contracts backed by the independent top-up ledger."""
+
 import re
 import uuid
 from decimal import Decimal
@@ -7,8 +8,18 @@ from urllib.parse import parse_qs
 
 from payments.errors import ErrorCode
 from payments.provider_codes import (
-    PAYPAL_INTENT, PAYPAL_ORDERS, SKRILL_CHECKOUT, SKRILL_PAYEE, SKRILL_QUERY, SKRILL_QUERY_ACTION, WISE_TRANSFERS,
-    LedgerState, PayPalStatus, Provider, SkrillStatus, WiseStatus,
+    PAYPAL_INTENT,
+    PAYPAL_ORDERS,
+    SKRILL_CHECKOUT,
+    SKRILL_PAYEE,
+    SKRILL_QUERY,
+    SKRILL_QUERY_ACTION,
+    WISE_TRANSFERS,
+    LedgerState,
+    PayPalStatus,
+    Provider,
+    SkrillStatus,
+    WiseStatus,
 )
 from payments.statuses import CURRENCIES, TOPUP_SCENARIOS, Scenario
 
@@ -19,15 +30,21 @@ def initialize(db):
             id TEXT PRIMARY KEY, topup_id TEXT UNIQUE NOT NULL, amount INTEGER NOT NULL, currency TEXT NOT NULL
         )
     """)
-    if "provider_reference" not in {row["name"] for row in db.execute("PRAGMA table_info(topups)")}:
+    if "provider_reference" not in {
+        row["name"] for row in db.execute("PRAGMA table_info(topups)")
+    }:
         db.execute("ALTER TABLE topups ADD COLUMN provider_reference TEXT")
         # Keep old, already submitted operations queryable after an upgrade.
-        db.execute("""UPDATE topups SET provider_reference =
+        db.execute(
+            """UPDATE topups SET provider_reference =
                       CASE WHEN provider=? THEN upper(substr(replace(topup_id, '-', ''), 1, 17))
                            ELSE CAST(100000000 + rowid AS TEXT) END
                       WHERE provider IN (?, ?, ?)""",
-                   (Provider.PAYPAL, Provider.PAYPAL, Provider.WISE, Provider.SKRILL))
-    db.execute("CREATE UNIQUE INDEX IF NOT EXISTS provider_reference ON topups(provider, provider_reference)")
+            (Provider.PAYPAL, Provider.PAYPAL, Provider.WISE, Provider.SKRILL),
+        )
+    db.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS provider_reference ON topups(provider, provider_reference)"
+    )
 
 
 def reference(provider):
@@ -39,7 +56,9 @@ def reference(provider):
 
 
 def parameters(raw):
-    fields = parse_qs(raw, strict_parsing=True, keep_blank_values=True, max_num_fields=12)
+    fields = parse_qs(
+        raw, strict_parsing=True, keep_blank_values=True, max_num_fields=12
+    )
     if any(len(values) != 1 for values in fields.values()):
         raise ValueError
     return {key: values[0] for key, values in fields.items()}
@@ -57,35 +76,57 @@ def minor_units(value):
 def quote(db, topup_id, data):
     currency = data["targetCurrency"]
     amount = minor_units(data["targetAmount"])
-    if (data["sourceCurrency"] != currency or currency not in CURRENCIES
-            or type(data["targetAmount"]) not in (int, Decimal)):
+    if (
+        data["sourceCurrency"] != currency
+        or currency not in CURRENCIES
+        or type(data["targetAmount"]) not in (int, Decimal)
+    ):
         raise ValueError
     db.execute("BEGIN IMMEDIATE")
-    db.execute("INSERT OR IGNORE INTO wise_quotes VALUES (?,?,?,?)", (str(uuid.uuid4()), topup_id, amount, currency))
-    row = db.execute("SELECT * FROM wise_quotes WHERE topup_id=?", (topup_id,)).fetchone()
+    db.execute(
+        "INSERT OR IGNORE INTO wise_quotes VALUES (?,?,?,?)",
+        (str(uuid.uuid4()), topup_id, amount, currency),
+    )
+    row = db.execute(
+        "SELECT * FROM wise_quotes WHERE topup_id=?", (topup_id,)
+    ).fetchone()
     if (amount, currency) != (row["amount"], row["currency"]):
         return HTTPStatus.CONFLICT, {"error": ErrorCode.QUOTE_CONFLICT}
-    return HTTPStatus.OK, {"id": row["id"], "sourceCurrency": currency, "targetCurrency": currency,
-                 "targetAmount": amount / 100, "rate": 1}
+    return HTTPStatus.OK, {
+        "id": row["id"],
+        "sourceCurrency": currency,
+        "targetCurrency": currency,
+        "targetAmount": amount / 100,
+        "rate": 1,
+    }
 
 
 def submission(db, path, headers, data):
     scenario = headers.get("X-Lab-Scenario", Scenario.SUCCESS)
     if path == PAYPAL_ORDERS:
         provider = Provider.PAYPAL
-        unit, = data["purchase_units"]
+        (unit,) = data["purchase_units"]
         identifier = unit["reference_id"]
-        if (data["intent"] != PAYPAL_INTENT or headers.get("PayPal-Request-Id") != identifier
-                or not isinstance(unit["amount"]["value"], str)):
+        if (
+            data["intent"] != PAYPAL_INTENT
+            or headers.get("PayPal-Request-Id") != identifier
+            or not isinstance(unit["amount"]["value"], str)
+        ):
             raise ValueError
         amount = minor_units(unit["amount"]["value"])
         currency = unit["amount"]["currency_code"]
     elif path == WISE_TRANSFERS:
         provider = Provider.WISE
         identifier = data["customerTransactionId"]
-        if type(data["targetAccount"]) is not int or data["targetAccount"] != 1 or not isinstance(data["quoteUuid"], str):
+        if (
+            type(data["targetAccount"]) is not int
+            or data["targetAccount"] != 1
+            or not isinstance(data["quoteUuid"], str)
+        ):
             raise ValueError
-        row = db.execute("SELECT * FROM wise_quotes WHERE id=?", (data["quoteUuid"],)).fetchone()
+        row = db.execute(
+            "SELECT * FROM wise_quotes WHERE id=?", (data["quoteUuid"],)
+        ).fetchone()
         if not row or row["topup_id"] != identifier:
             raise ValueError
         amount, currency = row["amount"], row["currency"]
@@ -97,10 +138,16 @@ def submission(db, path, headers, data):
         amount, currency = minor_units(data["amount"]), data["currency"]
     else:
         raise ValueError
-    if (currency not in CURRENCIES or scenario not in TOPUP_SCENARIOS
-            or not isinstance(identifier, str) or str(uuid.UUID(identifier)) != identifier):
+    if (
+        currency not in CURRENCIES
+        or scenario not in TOPUP_SCENARIOS
+        or not isinstance(identifier, str)
+        or str(uuid.UUID(identifier)) != identifier
+    ):
         raise ValueError
-    return identifier, dict(provider=provider, amount=amount, currency=currency, scenario=scenario)
+    return identifier, dict(
+        provider=provider, amount=amount, currency=currency, scenario=scenario
+    )
 
 
 def lookup(db, path, query):
@@ -116,10 +163,14 @@ def lookup(db, path, query):
     else:
         raise ValueError
     if path in (SKRILL_QUERY, PAYPAL_ORDERS, WISE_TRANSFERS):
-        return db.execute("SELECT * FROM topups WHERE provider=? AND topup_id=?",
-                          (provider, str(uuid.UUID(query[key])))).fetchone()
-    return db.execute("SELECT * FROM topups WHERE provider=? AND provider_reference=?",
-                      (provider, path.rsplit("/", 1)[1])).fetchone()
+        return db.execute(
+            "SELECT * FROM topups WHERE provider=? AND topup_id=?",
+            (provider, str(uuid.UUID(query[key]))),
+        ).fetchone()
+    return db.execute(
+        "SELECT * FROM topups WHERE provider=? AND provider_reference=?",
+        (provider, path.rsplit("/", 1)[1]),
+    ).fetchone()
 
 
 def receipt(row, *, created):
@@ -134,19 +185,47 @@ def receipt(row, *, created):
         order_status = PayPalStatus.CREATED if created else PayPalStatus.COMPLETED
         status = order_status if created or success else PayPalStatus.DECLINED
         if not created:
-            unit["payments"] = {"captures": [{"id": "C" + reference[1:], "amount": money,
-                                              "status": status, "final_capture": True}]}
-        return status, {"id": reference, "intent": PAYPAL_INTENT, "status": order_status,
-                        "purchase_units": [unit]}
+            unit["payments"] = {
+                "captures": [
+                    {
+                        "id": "C" + reference[1:],
+                        "amount": money,
+                        "status": status,
+                        "final_capture": True,
+                    }
+                ]
+            }
+        return status, {
+            "id": reference,
+            "intent": PAYPAL_INTENT,
+            "status": order_status,
+            "purchase_units": [unit],
+        }
     if row["provider"] == Provider.WISE:
         status = WiseStatus.INCOMING_PAYMENT_WAITING
         if not created:
-            status = WiseStatus.OUTGOING_PAYMENT_SENT if success else WiseStatus.CANCELLED
-        return status, {"id": int(reference), "customerTransactionId": identifier, "status": status,
-                        "targetAccount": 1, "targetCurrency": currency, "targetValue": amount / 100}
+            status = (
+                WiseStatus.OUTGOING_PAYMENT_SENT if success else WiseStatus.CANCELLED
+            )
+        return status, {
+            "id": int(reference),
+            "customerTransactionId": identifier,
+            "status": status,
+            "targetAccount": 1,
+            "targetCurrency": currency,
+            "targetValue": amount / 100,
+        }
     if created:
         # Quick Checkout returns a session ID as plain text. Never put it in the flow log.
-        return str(SkrillStatus.PENDING), uuid.uuid5(uuid.NAMESPACE_URL, "lab-skrill/" + reference).hex
+        return (
+            str(SkrillStatus.PENDING),
+            uuid.uuid5(uuid.NAMESPACE_URL, "lab-skrill/" + reference).hex,
+        )
     status = SkrillStatus.PROCESSED if success else SkrillStatus.FAILED
-    return str(status), {"transaction_id": identifier, "mb_transaction_id": reference, "mb_amount": value,
-                    "mb_currency": currency, "status": int(status)}
+    return str(status), {
+        "transaction_id": identifier,
+        "mb_transaction_id": reference,
+        "mb_amount": value,
+        "mb_currency": currency,
+        "status": int(status),
+    }

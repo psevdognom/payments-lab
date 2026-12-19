@@ -26,10 +26,16 @@ class _RabbitClient:
         async with self._lock:
             if self._connection is None or self._connection.is_closed:
                 try:
-                    connection = await connect_robust(settings.CELERY_BROKER_URL, timeout=5)
+                    connection = await connect_robust(
+                        settings.CELERY_BROKER_URL, timeout=5
+                    )
                 except Exception as error:
-                    log_event(log, logging.WARNING, *Events.RABBITMQ_CONNECTION_FAILED,
-                              error_type=type(error).__name__)
+                    log_event(
+                        log,
+                        logging.WARNING,
+                        *Events.RABBITMQ_CONNECTION_FAILED,
+                        error_type=type(error).__name__
+                    )
                     raise
                 connection.reconnect_callbacks.add(_log_reconnect)
                 self._connection = connection
@@ -61,6 +67,7 @@ class RabbitConnection:
 
 
 if __name__ == "__main__":
+
     async def main():
         print(LogText.RABBIT_CONNECTING)
         async with RabbitConnection(rabbit_client) as connection:

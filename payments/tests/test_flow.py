@@ -22,14 +22,25 @@ from rest_framework.test import APIClient
 from payments import balances, services
 from payments.gateway import Result
 from payments.management.commands.relay import publish_one
-from payments.models import AccountBalance, Entry, Job, Payment, Profile, Receipt, Role, State
+from payments.models import (
+    AccountBalance,
+    Entry,
+    Job,
+    Payment,
+    Profile,
+    Receipt,
+    Role,
+    State,
+)
 from payments.provider_codes import Outcome
 from payments.statuses import JobKind
 from payments.tasks import consume
 
 
 def account(username, role):
-    user = get_user_model().objects.create_user(username=username, password="lab-test-password")
+    user = get_user_model().objects.create_user(
+        username=username, password="lab-test-password"
+    )
     return Profile.objects.create(user=user, display_name=username, role=role)
 
 
@@ -38,7 +49,9 @@ def current(payment, kind):
 
 
 def amounts(profile, currency="RUB"):
-    return AccountBalance.objects.values_list("available", "reserved").get(profile=profile, currency=currency)
+    return AccountBalance.objects.values_list("available", "reserved").get(
+        profile=profile, currency=currency
+    )
 
 
 class PaymentFixtures(TestCase):
@@ -50,17 +63,26 @@ class PaymentFixtures(TestCase):
         balances.fund(cls.buyer, "USD", 25000)
 
     def order(self):
-        return services.create_payment("order-1", 12500, "RUB", "success", buyer=self.buyer, merchant=self.merchant)[0]
+        return services.create_payment(
+            "order-1", 12500, "RUB", "success", buyer=self.buyer, merchant=self.merchant
+        )[0]
 
 
 class APIContracts(PaymentFixtures):
     def setUp(self):
         self.api = APIClient()
         self.api.force_login(self.buyer.user)
-        self.payload = {"amount": 12500, "currency": "RUB", "scenario": "timeout", "merchant_id": self.merchant.pk}
+        self.payload = {
+            "amount": 12500,
+            "currency": "RUB",
+            "scenario": "timeout",
+            "merchant_id": self.merchant.pk,
+        }
 
     def post(self, key="order-1"):
-        return self.api.post("/api/payments/", self.payload, format="json", HTTP_IDEMPOTENCY_KEY=key)
+        return self.api.post(
+            "/api/payments/", self.payload, format="json", HTTP_IDEMPOTENCY_KEY=key
+        )
 
     def test_replay_and_conflict(self):
         first = self.post()
@@ -75,7 +97,9 @@ class APIContracts(PaymentFixtures):
     def test_insufficient_funds_retry_and_replay_after_exhausting_balance(self):
         self.payload["amount"] = 25001
         response = self.post()
-        self.assertEqual((response.status_code, response.data["code"]), (409, "insufficient_funds"))
+        self.assertEqual(
+            (response.status_code, response.data["code"]), (409, "insufficient_funds")
+        )
         self.assertFalse(Payment.objects.exists())
         self.assertFalse(Entry.objects.exists())
         self.assertFalse(Job.objects.exists())
@@ -90,7 +114,9 @@ class APIContracts(PaymentFixtures):
         self.assertEqual(amounts(self.buyer, "USD"), (25000, 0))
         self.payload["scenario"] = "decline"
         conflict = self.post()
-        self.assertEqual((conflict.status_code, conflict.data["code"]), (409, "idempotency_conflict"))
+        self.assertEqual(
+            (conflict.status_code, conflict.data["code"]), (409, "idempotency_conflict")
+        )
 
     def test_balances_are_scoped_to_the_session(self):
         self.order()
@@ -98,9 +124,13 @@ class APIContracts(PaymentFixtures):
         self.assertEqual(response.status_code, 200)
         rub = {"currency": "RUB", "available": "12500", "reserved": "12500"}
         self.assertIn(rub, response.data)
-        self.assertIn({"currency": "EUR", "available": "0", "reserved": "0"}, response.data)
+        self.assertIn(
+            {"currency": "EUR", "available": "0", "reserved": "0"}, response.data
+        )
         self.api.force_login(self.merchant.user)
-        self.assertNotIn(rub, self.api.get("/api/balances/?profile=" + str(self.buyer.pk)).data)
+        self.assertNotIn(
+            rub, self.api.get("/api/balances/?profile=" + str(self.buyer.pk)).data
+        )
         self.api.logout()
         self.assertEqual(self.api.get("/api/balances/").status_code, 403)
 
@@ -121,13 +151,32 @@ class APIContracts(PaymentFixtures):
         self.assertTrue(response.data["can_create"])
         self.assertEqual(self.api.get("/api/payments/").data[0]["id"], str(payment.pk))
 
-    def hook(self, payment, event_id, state=State.SUCCEEDED, valid=True, age=0, amount=12500):
-        body = json.dumps({"payment_id": str(payment.pk), "event_id": str(event_id),
-                           "amount": amount, "currency": "RUB", "state": state}).encode()
+    def hook(
+        self, payment, event_id, state=State.SUCCEEDED, valid=True, age=0, amount=12500
+    ):
+        body = json.dumps(
+            {
+                "payment_id": str(payment.pk),
+                "event_id": str(event_id),
+                "amount": amount,
+                "currency": "RUB",
+                "state": state,
+            }
+        ).encode()
         stamp = str(int(time.time()) - age)
-        signature = hmac.new(settings.WEBHOOK_SECRET.encode(), stamp.encode()+b"."+body, hashlib.sha256).hexdigest()
-        return self.api.generic("POST", "/api/webhooks/psp/", body, content_type="application/json",
-                                HTTP_X_TIMESTAMP=stamp, HTTP_X_SIGNATURE=signature if valid else "invalid")
+        signature = hmac.new(
+            settings.WEBHOOK_SECRET.encode(),
+            stamp.encode() + b"." + body,
+            hashlib.sha256,
+        ).hexdigest()
+        return self.api.generic(
+            "POST",
+            "/api/webhooks/psp/",
+            body,
+            content_type="application/json",
+            HTTP_X_TIMESTAMP=stamp,
+            HTTP_X_SIGNATURE=signature if valid else "invalid",
+        )
 
     def test_webhook_authentication(self):
         self.api.logout()
@@ -142,7 +191,9 @@ class APIContracts(PaymentFixtures):
         self.assertFalse(self.hook(payment, event).data["duplicate"])
         self.assertTrue(self.hook(payment, event).data["duplicate"])
         with self.assertLogs("payments.flow", level="ERROR"):
-            self.assertEqual(self.hook(payment, uuid.uuid4(), state=State.DECLINED).status_code, 409)
+            self.assertEqual(
+                self.hook(payment, uuid.uuid4(), state=State.DECLINED).status_code, 409
+            )
         self.assertFalse(self.hook(payment, uuid.uuid4()).data["duplicate"])
         self.assertEqual(Receipt.objects.get(pk=event).deliveries, 2)
         self.assertEqual(Receipt.objects.count(), 2)
@@ -152,10 +203,14 @@ class APIContracts(PaymentFixtures):
 
     def test_webhook_cannot_change_declined_payment_to_succeeded(self):
         payment = self.order()
-        self.assertEqual(self.hook(payment, uuid.uuid4(), state=State.DECLINED).status_code, 200)
+        self.assertEqual(
+            self.hook(payment, uuid.uuid4(), state=State.DECLINED).status_code, 200
+        )
         payment.refresh_from_db()
         generation = payment.generation
-        jobs = Job.objects.filter(payment=payment).order_by("pk").values_list("pk", "done")
+        jobs = (
+            Job.objects.filter(payment=payment).order_by("pk").values_list("pk", "done")
+        )
         original_jobs = list(jobs)
         event = uuid.uuid4()
 
@@ -168,19 +223,28 @@ class APIContracts(PaymentFixtures):
         self.assertEqual(logs.records[0].event, "invalid_payment_transition")
         self.assertEqual(logs.records[0].payment_id, str(payment.pk))
         self.assertEqual(logs.records[0].generation, generation)
-        self.assertEqual((logs.records[0].from_state, logs.records[0].to_state), ("declined", "succeeded"))
+        self.assertEqual(
+            (logs.records[0].from_state, logs.records[0].to_state),
+            ("declined", "succeeded"),
+        )
         self.assertFalse(Receipt.objects.filter(pk=event).exists())
         payment.refresh_from_db()
-        self.assertEqual((payment.state, payment.generation), (State.DECLINED, generation))
-        self.assertEqual(list(payment.entries.order_by("pk").values_list("state", flat=True)),
-                         [State.PENDING, State.DECLINED])
+        self.assertEqual(
+            (payment.state, payment.generation), (State.DECLINED, generation)
+        )
+        self.assertEqual(
+            list(payment.entries.order_by("pk").values_list("state", flat=True)),
+            [State.PENDING, State.DECLINED],
+        )
         self.assertEqual(list(jobs.all()), original_jobs)
 
 
 class DurableFlow(PaymentFixtures):
     def test_atomic_creation_rolls_back(self):
         with self.captureOnCommitCallbacks(execute=True) as callbacks:
-            with patch("payments.services.schedule", side_effect=RuntimeError), self.assertRaises(RuntimeError):
+            with patch(
+                "payments.services.schedule", side_effect=RuntimeError
+            ), self.assertRaises(RuntimeError):
                 self.order()
         self.assertEqual(callbacks, [])
         self.assertFalse(Payment.objects.exists())
@@ -189,11 +253,15 @@ class DurableFlow(PaymentFixtures):
         self.assertEqual(amounts(self.buyer), (25000, 0))
 
     def test_committed_creation_has_structured_transition(self):
-        with self.assertLogs("payments.flow", level="INFO") as logs, self.captureOnCommitCallbacks(execute=True):
+        with self.assertLogs(
+            "payments.flow", level="INFO"
+        ) as logs, self.captureOnCommitCallbacks(execute=True):
             payment = self.order()
-        record, = logs.records
-        self.assertEqual((record.event, record.payment_id, record.state),
-                         ("payment_transition", str(payment.pk), State.PENDING))
+        (record,) = logs.records
+        self.assertEqual(
+            (record.event, record.payment_id, record.state),
+            ("payment_transition", str(payment.pk), State.PENDING),
+        )
 
     def test_funding_command_credits_a_buyer(self):
         stdout = StringIO()
@@ -210,7 +278,9 @@ class DurableFlow(PaymentFixtures):
         self.order()
         with self.assertRaises(OSError):
             publish_one(Mock(side_effect=OSError))
-        self.assertEqual(Job.objects.filter(done=False, publish_after__lte=timezone.now()).count(), 2)
+        self.assertEqual(
+            Job.objects.filter(done=False, publish_after__lte=timezone.now()).count(), 2
+        )
 
     def test_lost_consumer_after_publish(self):
         self.order()
@@ -226,8 +296,13 @@ class DurableFlow(PaymentFixtures):
         Job.objects.filter(pk=job_id).update(publish_after=timezone.now())
         while publish_one(publish):
             pass
-        self.assertEqual(sum(call.kwargs["job_id"] == job_id for call in publish.call_args_list), 2)
-        self.assertEqual({call.kwargs["queue_name"] for call in publish.call_args_list}, {"payments", "audit"})
+        self.assertEqual(
+            sum(call.kwargs["job_id"] == job_id for call in publish.call_args_list), 2
+        )
+        self.assertEqual(
+            {call.kwargs["queue_name"] for call in publish.call_args_list},
+            {"payments", "audit"},
+        )
 
     def test_crashed_worker_and_late_response(self):
         payment = self.order()
@@ -235,52 +310,109 @@ class DurableFlow(PaymentFixtures):
         recovery = current(payment, JobKind.CHECK)
         self.assertIsNone(services.claim(recovery.pk))
         Job.objects.filter(pk=recovery.pk).update(due=timezone.now())
-        with patch("payments.gateway.contact", return_value=Result(Outcome.SUCCEEDED, "Найдена операция")) as contact:
+        with patch(
+            "payments.gateway.contact",
+            return_value=Result(Outcome.SUCCEEDED, "Найдена операция"),
+        ) as contact:
             consume.run(recovery.pk)
             consume.run(recovery.pk)
         self.assertEqual(contact.call_count, 1)
-        services.finish(payment.pk, first.generation, JobKind.CHARGE, Result(Outcome.UNKNOWN, "Опоздавший ответ"))
+        services.finish(
+            payment.pk,
+            first.generation,
+            JobKind.CHARGE,
+            Result(Outcome.UNKNOWN, "Опоздавший ответ"),
+        )
         payment.refresh_from_db()
-        self.assertEqual((payment.state, payment.charges, payment.checks), (State.SUCCEEDED, 1, 1))
+        self.assertEqual(
+            (payment.state, payment.charges, payment.checks), (State.SUCCEEDED, 1, 1)
+        )
         self.assertEqual(amounts(self.buyer), (12500, 0))
         self.assertEqual(amounts(self.merchant), (12500, 0))
 
     def test_worker_cannot_change_declined_payment_to_succeeded(self):
         payment = self.order()
         claimed, action = services.claim(current(payment, JobKind.CHARGE).pk)
-        services.finish(payment.pk, claimed.generation, action, Result(Outcome.DECLINED, "Отказ PSP"))
+        services.finish(
+            payment.pk,
+            claimed.generation,
+            action,
+            Result(Outcome.DECLINED, "Отказ PSP"),
+        )
         payment.refresh_from_db()
         generation = payment.generation
         self.assertLess(claimed.generation, generation)
-        jobs = Job.objects.filter(payment=payment).order_by("pk").values_list("pk", "done")
+        jobs = (
+            Job.objects.filter(payment=payment).order_by("pk").values_list("pk", "done")
+        )
         original_jobs = list(jobs)
 
         for response_generation in (claimed.generation, generation):
             with self.subTest(generation=response_generation):
-                with self.assertLogs("payments.flow", level="ERROR") as logs, self.assertRaises(services.Conflict):
-                    services.finish(payment.pk, response_generation, action, Result(Outcome.SUCCEEDED, "Успех PSP"))
+                with self.assertLogs(
+                    "payments.flow", level="ERROR"
+                ) as logs, self.assertRaises(services.Conflict):
+                    services.finish(
+                        payment.pk,
+                        response_generation,
+                        action,
+                        Result(Outcome.SUCCEEDED, "Успех PSP"),
+                    )
                 record = logs.records[0]
-                self.assertEqual((record.payment_id, record.generation), (str(payment.pk), generation))
-                self.assertEqual((record.from_state, record.to_state), ("declined", "succeeded"))
+                self.assertEqual(
+                    (record.payment_id, record.generation),
+                    (str(payment.pk), generation),
+                )
+                self.assertEqual(
+                    (record.from_state, record.to_state), ("declined", "succeeded")
+                )
 
         with self.assertNoLogs("payments.flow", level="ERROR"):
-            services.finish(payment.pk, claimed.generation, action, Result(Outcome.DECLINED, "Повтор отказа PSP"))
+            services.finish(
+                payment.pk,
+                claimed.generation,
+                action,
+                Result(Outcome.DECLINED, "Повтор отказа PSP"),
+            )
         payment.refresh_from_db()
-        self.assertEqual((payment.state, payment.generation), (State.DECLINED, generation))
-        self.assertEqual(list(payment.entries.order_by("pk").values_list("state", flat=True)),
-                         [State.PENDING, State.PROCESSING, State.DECLINED])
+        self.assertEqual(
+            (payment.state, payment.generation), (State.DECLINED, generation)
+        )
+        self.assertEqual(
+            list(payment.entries.order_by("pk").values_list("state", flat=True)),
+            [State.PENDING, State.PROCESSING, State.DECLINED],
+        )
         self.assertEqual(list(jobs.all()), original_jobs)
         self.assertEqual(amounts(self.buyer), (25000, 0))
         self.assertFalse(AccountBalance.objects.filter(profile=self.merchant).exists())
 
     def test_historical_payment_finalizes_without_changing_balances(self):
-        payment = Payment.objects.create(buyer=self.buyer, merchant=self.merchant, key="historical",
-                                         amount=12500, currency="RUB", scenario="timeout")
-        replay, created = services.create_payment("historical", 12500, "RUB", "timeout",
-                                                   buyer=self.buyer, merchant=self.merchant)
+        payment = Payment.objects.create(
+            buyer=self.buyer,
+            merchant=self.merchant,
+            key="historical",
+            amount=12500,
+            currency="RUB",
+            scenario="timeout",
+        )
+        replay, created = services.create_payment(
+            "historical",
+            12500,
+            "RUB",
+            "timeout",
+            buyer=self.buyer,
+            merchant=self.merchant,
+        )
         self.assertEqual((replay.pk, created), (payment.pk, False))
-        services.accept_event({"event_id": uuid.uuid4(), "payment_id": payment.pk, "amount": 12500,
-                               "currency": "RUB", "state": State.SUCCEEDED})
+        services.accept_event(
+            {
+                "event_id": uuid.uuid4(),
+                "payment_id": payment.pk,
+                "amount": 12500,
+                "currency": "RUB",
+                "state": State.SUCCEEDED,
+            }
+        )
         payment.refresh_from_db()
         self.assertEqual(payment.state, State.SUCCEEDED)
         self.assertEqual(amounts(self.buyer), (25000, 0))
@@ -288,41 +420,63 @@ class DurableFlow(PaymentFixtures):
 
     def test_record_rejects_invalid_nonfinal_transition(self):
         payment = self.order()
-        with self.assertLogs("payments.flow", level="ERROR"), self.assertRaises(services.Conflict):
+        with self.assertLogs("payments.flow", level="ERROR"), self.assertRaises(
+            services.Conflict
+        ):
             services.record(payment, State.REVIEW, "Недопустимый переход")
         self.assertEqual(payment.state, State.PENDING)
         payment.refresh_from_db()
         self.assertEqual(payment.state, State.PENDING)
-        self.assertEqual(list(payment.entries.values_list("state", flat=True)), [State.PENDING])
-        self.assertEqual(Job.objects.filter(payment=payment, kind=JobKind.AUDIT).count(), 1)
+        self.assertEqual(
+            list(payment.entries.values_list("state", flat=True)), [State.PENDING]
+        )
+        self.assertEqual(
+            Job.objects.filter(payment=payment, kind=JobKind.AUDIT).count(), 1
+        )
 
     def test_rate_limit_respects_delay(self):
         payment = self.order()
-        with patch("payments.gateway.contact", return_value=Result(Outcome.LIMITED, "429", 15)):
+        with patch(
+            "payments.gateway.contact", return_value=Result(Outcome.LIMITED, "429", 15)
+        ):
             consume.run(current(payment, JobKind.CHARGE).pk)
-        self.assertGreater((current(payment, JobKind.CHARGE).due-timezone.now()).total_seconds(), 14)
+        self.assertGreater(
+            (current(payment, JobKind.CHARGE).due - timezone.now()).total_seconds(), 14
+        )
 
     def test_retries_stop_and_manual_inspection_is_read_only(self):
         payment = self.order()
         for attempt in range(services.MAX_CHARGES):
             job = current(payment, JobKind.CHARGE)
             Job.objects.filter(pk=job.pk).update(due=timezone.now())
-            with patch("payments.gateway.contact", return_value=Result(Outcome.LIMITED, "429")):
+            with patch(
+                "payments.gateway.contact", return_value=Result(Outcome.LIMITED, "429")
+            ):
                 consume.run(job.pk)
         payment.refresh_from_db()
         self.assertEqual(payment.state, State.REVIEW)
         services.reconcile(payment.pk)
-        with patch("payments.gateway.contact", return_value=Result(Outcome.MISSING, "404")):
+        with patch(
+            "payments.gateway.contact", return_value=Result(Outcome.MISSING, "404")
+        ):
             consume.run(current(payment, JobKind.INSPECT).pk)
         payment.refresh_from_db()
-        self.assertEqual((payment.state, payment.charges), (State.REVIEW, services.MAX_CHARGES))
-        self.assertFalse(Job.objects.filter(payment=payment, done=False, kind=JobKind.CHARGE).exists())
+        self.assertEqual(
+            (payment.state, payment.charges), (State.REVIEW, services.MAX_CHARGES)
+        )
+        self.assertFalse(
+            Job.objects.filter(
+                payment=payment, done=False, kind=JobKind.CHARGE
+            ).exists()
+        )
         self.assertEqual(amounts(self.buyer), (12500, 12500))
 
     def test_audit_down_preserves_entry_for_redelivery(self):
         payment = self.order()
         job = current(payment, JobKind.AUDIT)
-        with patch("payments.tasks.audit_client", side_effect=OSError), self.assertRaises(OSError):
+        with patch(
+            "payments.tasks.audit_client", side_effect=OSError
+        ), self.assertRaises(OSError):
             consume.run(job.pk)
         job.refresh_from_db()
         self.assertFalse(job.done)
@@ -354,7 +508,9 @@ class ConcurrentPayments(TransactionTestCase):
             return list(pool.map(run, (first, second)))
 
     def submit(self, key, merchant):
-        return services.create_payment(key, 12500, "RUB", "success", buyer=self.buyer, merchant=merchant)
+        return services.create_payment(
+            key, 12500, "RUB", "success", buyer=self.buyer, merchant=merchant
+        )
 
     def test_two_clients_one_payment_one_command(self):
         def submit():
@@ -377,21 +533,35 @@ class ConcurrentPayments(TransactionTestCase):
                 return False
             return True
 
-        results = self.race(lambda: submit("order-1", self.merchant), lambda: submit("order-2", other_merchant))
+        results = self.race(
+            lambda: submit("order-1", self.merchant),
+            lambda: submit("order-2", other_merchant),
+        )
         self.assertEqual(sorted(results), [False, True])
         self.assertEqual(amounts(self.buyer), (0, 12500))
         self.assertEqual(Payment.objects.count(), 1)
         self.assertEqual(Entry.objects.count(), 1)
-        self.assertCountEqual(Job.objects.values_list("kind", flat=True), ["charge", "audit"])
+        self.assertCountEqual(
+            Job.objects.values_list("kind", flat=True), ["charge", "audit"]
+        )
 
     def test_worker_and_webhook_settle_once(self):
         payment, _ = self.submit("order-1", self.merchant)
         claimed, action = services.claim(current(payment, JobKind.CHARGE).pk)
-        event = {"event_id": uuid.uuid4(), "payment_id": payment.pk, "amount": payment.amount,
-                 "currency": payment.currency, "state": State.SUCCEEDED}
+        event = {
+            "event_id": uuid.uuid4(),
+            "payment_id": payment.pk,
+            "amount": payment.amount,
+            "currency": payment.currency,
+            "state": State.SUCCEEDED,
+        }
 
-        self.race(lambda: services.finish(payment.pk, claimed.generation, action, Result(Outcome.SUCCEEDED, "PSP")),
-                  lambda: services.accept_event(event))
+        self.race(
+            lambda: services.finish(
+                payment.pk, claimed.generation, action, Result(Outcome.SUCCEEDED, "PSP")
+            ),
+            lambda: services.accept_event(event),
+        )
         self.assertFalse(services.accept_event(event))
         self.assertEqual(amounts(self.buyer), (0, 0))
         self.assertEqual(amounts(self.merchant), (12500, 0))

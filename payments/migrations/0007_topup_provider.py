@@ -8,9 +8,16 @@ class Migration(migrations.Migration):
         migrations.AddField(
             model_name="topup",
             name="provider",
-            field=models.CharField(choices=[
-                ("mock", "Mock PSP"), ("skrill", "Skrill"), ("wise", "Wise"), ("paypal", "PayPal"),
-                ("crypto", "Crypto"),
-            ], default="mock", max_length=8),
+            field=models.CharField(
+                choices=[
+                    ("mock", "Mock PSP"),
+                    ("skrill", "Skrill"),
+                    ("wise", "Wise"),
+                    ("paypal", "PayPal"),
+                    ("crypto", "Crypto"),
+                ],
+                default="mock",
+                max_length=8,
+            ),
         ),
     ]

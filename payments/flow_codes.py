@@ -1,4 +1,5 @@
 """Names stored in flow events and returned by the flow API."""
+
 from enum import StrEnum
 
 

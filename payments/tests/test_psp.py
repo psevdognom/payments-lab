@@ -14,7 +14,9 @@ class ProviderLedger(TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        ledger = patch.object(server, "LEDGER", str(Path(directory.name) / "ledger.sqlite3"))
+        ledger = patch.object(
+            server, "LEDGER", str(Path(directory.name) / "ledger.sqlite3")
+        )
         ledger.start()
         self.addCleanup(ledger.stop)
         server.initialize()
@@ -26,7 +28,9 @@ class ProviderLedger(TestCase):
         self.assertEqual((code, first["debits"], slow), (200, 1, True))
         server.initialize()
         code, second, slow = server.charge(self.payment_id, self.details)
-        self.assertEqual((code, second["posts"], second["debits"], slow), (200, 2, 1, False))
+        self.assertEqual(
+            (code, second["posts"], second["debits"], slow), (200, 2, 1, False)
+        )
         code, _, _ = server.charge(self.payment_id, {**self.details, "currency": "EUR"})
         self.assertEqual(code, 409)
         self.assertEqual(server.lookup(self.payment_id)[1]["currency"], "RUB")

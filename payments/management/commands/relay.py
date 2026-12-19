@@ -37,36 +37,63 @@ class PublishFailed(Exception):
 
 def _task_message(job_id):
     app = consume.app
-    task = app.amqp.create_task_message(str(uuid4()), consume.name, args=[job_id],
-                                        ignore_result=consume.ignore_result)
+    task = app.amqp.create_task_message(
+        str(uuid4()), consume.name, args=[job_id], ignore_result=consume.ignore_result
+    )
     content_type, encoding, body = dumps(task.body, serializer=app.conf.task_serializer)
     headers = task.headers
     if sentry_sdk.get_client().is_active():
-        trace_headers = dict(sentry_sdk.get_isolation_scope().iter_trace_propagation_headers())
+        trace_headers = dict(
+            sentry_sdk.get_isolation_scope().iter_trace_propagation_headers()
+        )
         trace_headers["sentry-task-enqueued-time"] = time.time()
         headers = {**headers, **trace_headers, "headers": trace_headers}
-    return Message(body.encode(encoding) if isinstance(body, str) else body,
-                   content_type=content_type, content_encoding=encoding, headers=headers,
-                   delivery_mode=DeliveryMode.PERSISTENT, **task.properties)
+    return Message(
+        body.encode(encoding) if isinstance(body, str) else body,
+        content_type=content_type,
+        content_encoding=encoding,
+        headers=headers,
+        delivery_mode=DeliveryMode.PERSISTENT,
+        **task.properties,
+    )
 
 
 async def _publish_job(*, job_id, job_kind, queue_name, **operation):
-    attributes = {"job_id": job_id, "job_kind": job_kind, "queue": queue_name, **operation}
+    attributes = {
+        "job_id": job_id,
+        "job_kind": job_kind,
+        "queue": queue_name,
+        **operation,
+    }
     message = _task_message(job_id)
     queue = consume.app.amqp.queues[queue_name]
     try:
         connection = await rabbit_client.connect()
         async with asyncio.timeout(5):
             await connection.ready()
-            async with connection.channel(publisher_confirms=True, on_return_raises=True) as channel:
-                await channel.declare_queue(queue_name, durable=queue.durable, auto_delete=queue.auto_delete,
-                                            exclusive=queue.exclusive, arguments=queue.queue_arguments)
-                confirmation = await channel.default_exchange.publish(message, routing_key=queue_name, mandatory=True)
+            async with connection.channel(
+                publisher_confirms=True, on_return_raises=True
+            ) as channel:
+                await channel.declare_queue(
+                    queue_name,
+                    durable=queue.durable,
+                    auto_delete=queue.auto_delete,
+                    exclusive=queue.exclusive,
+                    arguments=queue.queue_arguments,
+                )
+                confirmation = await channel.default_exchange.publish(
+                    message, routing_key=queue_name, mandatory=True
+                )
                 if not isinstance(confirmation, spec.Basic.Ack):
                     raise RuntimeError(Errors.PUBLISH_UNCONFIRMED)
     except Exception as error:
-        log_event(log, logging.WARNING, *Events.OUTBOX_PUBLISH_FAILED,
-                  error_type=type(error).__name__, **attributes)
+        log_event(
+            log,
+            logging.WARNING,
+            *Events.OUTBOX_PUBLISH_FAILED,
+            error_type=type(error).__name__,
+            **attributes,
+        )
         raise PublishFailed from error
     log_event(log, logging.INFO, *Events.OUTBOX_PUBLISH_CONFIRMED, **attributes)
     return message.headers["id"]
@@ -79,21 +106,34 @@ def publish_one(publish):
         # A real publication failure rolls back the relay transaction.
         if hasattr(error, "trace_fields"):
             operation, fields = error.trace_fields
-            flow.record(operation, Node.RELAY, Node.RABBIT, Action.PUBLISH_FAILED, FlowOutcome.ERROR, **fields)
+            flow.record(
+                operation,
+                Node.RELAY,
+                Node.RABBIT,
+                Action.PUBLISH_FAILED,
+                FlowOutcome.ERROR,
+                **fields,
+            )
         raise
 
 
 @transaction.atomic
 def _publish_one(publish):
     now = timezone.now()
-    job = (Job.objects.select_for_update(skip_locked=True)
-           .filter(done=False, due__lte=now, publish_after__lte=now)
-           .order_by("publish_after", "pk").first())
+    job = (
+        Job.objects.select_for_update(skip_locked=True)
+        .filter(done=False, due__lte=now, publish_after__lte=now)
+        .order_by("publish_after", "pk")
+        .first()
+    )
     if job is None:
         return False
     topup = job.topup
     if job.wallet_activity_id is not None:
-        operation = {"topup_id": str(job.wallet_activity.topup_id), "wallet_activity_id": job.wallet_activity_id}
+        operation = {
+            "topup_id": str(job.wallet_activity.topup_id),
+            "wallet_activity_id": job.wallet_activity_id,
+        }
     elif topup is not None:
         operation = {"topup_id": str(job.topup_id)}
     else:
@@ -102,39 +142,85 @@ def _publish_one(publish):
     fields = dict(job_id=job.pk, kind=job.kind, generation=job.generation, queue=queue)
     fault_stage = topup is not None and topup.broker_fault == job.kind
     if fault_stage and not topup.steps.filter(kind=TopUpStep.Kind.BROKER_WAIT).exists():
-        stage = TopUpText.BROKER_SUBMIT if job.kind == JobKind.SUBMIT else TopUpText.BROKER_VERIFY
+        stage = (
+            TopUpText.BROKER_SUBMIT
+            if job.kind == JobKind.SUBMIT
+            else TopUpText.BROKER_VERIFY
+        )
         topup.steps.create(
             kind=TopUpStep.Kind.BROKER_WAIT,
-            reason=TopUpText.BROKER_WAIT.format(stage=stage.format(provider=topup.provider_name),
-                                               seconds=BROKER_RETRY_SECONDS),
+            reason=TopUpText.BROKER_WAIT.format(
+                stage=stage.format(provider=topup.provider_name),
+                seconds=BROKER_RETRY_SECONDS,
+            ),
         )
         job.publish_after = now + timedelta(seconds=BROKER_RETRY_SECONDS)
         job.save(update_fields=["publish_after"])
-        flow.record(operation, Node.RELAY, Node.RABBIT, Action.BROKER_WAIT, FlowOutcome.WAIT, **fields,
-                    delay_seconds=BROKER_RETRY_SECONDS, publish_after=job.publish_after.isoformat())
-        transaction.on_commit(partial(
-            log_event, log, logging.WARNING, *Events.TOPUP_BROKER_RETRY_SCHEDULED,
-            job_id=job.pk, job_kind=job.kind, delay_seconds=BROKER_RETRY_SECONDS, **operation,
-        ))
+        flow.record(
+            operation,
+            Node.RELAY,
+            Node.RABBIT,
+            Action.BROKER_WAIT,
+            FlowOutcome.WAIT,
+            **fields,
+            delay_seconds=BROKER_RETRY_SECONDS,
+            publish_after=job.publish_after.isoformat(),
+        )
+        transaction.on_commit(
+            partial(
+                log_event,
+                log,
+                logging.WARNING,
+                *Events.TOPUP_BROKER_RETRY_SCHEDULED,
+                job_id=job.pk,
+                job_kind=job.kind,
+                delay_seconds=BROKER_RETRY_SECONDS,
+                **operation,
+            )
+        )
         return True
 
     flow.record(operation, Node.RELAY, Node.POSTGRES, Action.RELAY_READ, **fields)
     started = time.monotonic()
     try:
-        message_id = publish(job_id=job.pk, job_kind=job.kind, **operation, queue_name=queue)
+        message_id = publish(
+            job_id=job.pk, job_kind=job.kind, **operation, queue_name=queue
+        )
     except PublishFailed as error:
-        error.trace_fields = operation, {**fields, "error_type": type(error.__cause__).__name__,
-                                         "duration_ms": round((time.monotonic() - started) * 1000)}
+        error.trace_fields = operation, {
+            **fields,
+            "error_type": type(error.__cause__).__name__,
+            "duration_ms": round((time.monotonic() - started) * 1000),
+        }
         raise
-    flow.record(operation, Node.RELAY, Node.RABBIT, Action.PUBLISHED, **fields, message_id=message_id,
-                duration_ms=round((time.monotonic() - started) * 1000))
-    if fault_stage and not topup.steps.filter(kind=TopUpStep.Kind.BROKER_RETRY).exists():
+    flow.record(
+        operation,
+        Node.RELAY,
+        Node.RABBIT,
+        Action.PUBLISHED,
+        **fields,
+        message_id=message_id,
+        duration_ms=round((time.monotonic() - started) * 1000),
+    )
+    if (
+        fault_stage
+        and not topup.steps.filter(kind=TopUpStep.Kind.BROKER_RETRY).exists()
+    ):
         topup.steps.create(
             kind=TopUpStep.Kind.BROKER_RETRY,
             reason=TopUpText.BROKER_RETRY,
         )
-        transaction.on_commit(partial(log_event, log, logging.INFO, *Events.TOPUP_BROKER_RETRY_CONFIRMED,
-                                      job_id=job.pk, job_kind=job.kind, **operation))
+        transaction.on_commit(
+            partial(
+                log_event,
+                log,
+                logging.INFO,
+                *Events.TOPUP_BROKER_RETRY_CONFIRMED,
+                job_id=job.pk,
+                job_kind=job.kind,
+                **operation,
+            )
+        )
     job.publish_after = timezone.now() + timedelta(seconds=20)
     job.save(update_fields=["publish_after"])
     return True
@@ -165,7 +251,12 @@ class Command(BaseCommand):
                 except PublishFailed:
                     await asyncio.sleep(2)
                 except Exception as error:
-                    log_event(log, logging.ERROR, *Events.RELAY_ITERATION_FAILED, exc_info=True)
+                    log_event(
+                        log,
+                        logging.ERROR,
+                        *Events.RELAY_ITERATION_FAILED,
+                        exc_info=True,
+                    )
                     sentry_sdk.capture_exception(error)
                     await asyncio.sleep(2)
         finally:

@@ -41,16 +41,29 @@ class MerchantThrottle(BaseThrottle):
             )
         except RedisError as exc:
             request.limit_trace = {"result": LimitResult.UNAVAILABLE}
-            log_event(log, logging.WARNING, *Events.RATE_LIMITER_UNAVAILABLE,
-                      error_type=type(exc).__name__)
+            log_event(
+                log,
+                logging.WARNING,
+                *Events.RATE_LIMITER_UNAVAILABLE,
+                error_type=type(exc).__name__,
+            )
             raise RateLimiterUnavailable() from exc
 
-        request.limit_trace = {"result": LimitResult.ALLOWED if self.result.allowed else LimitResult.LIMITED,
-                               "remaining": self.result.remaining, "limit": self.result.limit,
-                               "retry_after": self.result.retry_after}
+        request.limit_trace = {
+            "result": (
+                LimitResult.ALLOWED if self.result.allowed else LimitResult.LIMITED
+            ),
+            "remaining": self.result.remaining,
+            "limit": self.result.limit,
+            "retry_after": self.result.retry_after,
+        }
         if not self.result.allowed:
-            log_event(log, logging.WARNING, *Events.RATE_LIMIT_EXCEEDED,
-                      delay_seconds=self.result.retry_after)
+            log_event(
+                log,
+                logging.WARNING,
+                *Events.RATE_LIMIT_EXCEEDED,
+                delay_seconds=self.result.retry_after,
+            )
         return self.result.allowed
 
     def wait(self):

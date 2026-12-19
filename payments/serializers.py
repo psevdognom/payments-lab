@@ -2,22 +2,37 @@ from rest_framework import serializers
 
 from . import crypto
 from .errors import Errors
-from .models import BrokerFault, CURRENCIES, TOPUP_SCENARIOS, Payment, Profile, Role, Scenario, State, TopUp, WalletActivity
+from .models import (
+    BrokerFault,
+    CURRENCIES,
+    TOPUP_SCENARIOS,
+    Payment,
+    Profile,
+    Role,
+    Scenario,
+    State,
+    TopUp,
+    WalletActivity,
+)
 from .provider_codes import DEFAULT_TOPUP_PROVIDER, TOPUP_PROVIDER_LABELS, Provider
 
 
 class Order(serializers.Serializer):
     amount = serializers.IntegerField(min_value=1, max_value=10**12)
     currency = serializers.ChoiceField(choices=CURRENCIES)
-    scenario = serializers.ChoiceField(choices=Scenario.values, default=Scenario.SUCCESS)
+    scenario = serializers.ChoiceField(
+        choices=Scenario.values, default=Scenario.SUCCESS
+    )
     merchant_id = serializers.PrimaryKeyRelatedField(
-        source="merchant", queryset=Profile.objects.filter(role=Role.MERCHANT, user__is_active=True),
+        source="merchant",
+        queryset=Profile.objects.filter(role=Role.MERCHANT, user__is_active=True),
     )
 
 
 class BuyerSelection(serializers.Serializer):
     buyer_id = serializers.PrimaryKeyRelatedField(
-        source="buyer", queryset=Profile.objects.filter(role=Role.BUYER, user__is_active=True),
+        source="buyer",
+        queryset=Profile.objects.filter(role=Role.BUYER, user__is_active=True),
     )
 
 
@@ -28,11 +43,21 @@ class AdminOrder(Order, BuyerSelection):
 class TopUpOrder(serializers.Serializer):
     amount = serializers.IntegerField(min_value=1, max_value=10**12)
     currency = serializers.ChoiceField(choices=CURRENCIES)
-    scenario = serializers.ChoiceField(choices=TOPUP_SCENARIOS, default=Scenario.SUCCESS)
-    provider = serializers.ChoiceField(choices=tuple(TOPUP_PROVIDER_LABELS), default=DEFAULT_TOPUP_PROVIDER)
-    broker_fault = serializers.ChoiceField(choices=BrokerFault.values, default=BrokerFault.NONE)
-    crypto_asset = serializers.ChoiceField(choices=tuple(crypto.ASSET_DECIMALS), required=False)
-    crypto_network = serializers.ChoiceField(choices=tuple(crypto.NETWORK_LABELS), required=False)
+    scenario = serializers.ChoiceField(
+        choices=TOPUP_SCENARIOS, default=Scenario.SUCCESS
+    )
+    provider = serializers.ChoiceField(
+        choices=tuple(TOPUP_PROVIDER_LABELS), default=DEFAULT_TOPUP_PROVIDER
+    )
+    broker_fault = serializers.ChoiceField(
+        choices=BrokerFault.values, default=BrokerFault.NONE
+    )
+    crypto_asset = serializers.ChoiceField(
+        choices=tuple(crypto.ASSET_DECIMALS), required=False
+    )
+    crypto_network = serializers.ChoiceField(
+        choices=tuple(crypto.NETWORK_LABELS), required=False
+    )
 
 
 class AdminTopUpOrder(TopUpOrder, BuyerSelection):
@@ -42,13 +67,30 @@ class AdminTopUpOrder(TopUpOrder, BuyerSelection):
 class TopUpView(serializers.ModelSerializer):
     class Meta:
         model = TopUp
-        fields = ["id", "amount", "currency", "scenario", "provider", "provider_name", "provider_reference",
-                  "provider_status", "broker_fault", "state", "state_label", "reason", "created"]
+        fields = [
+            "id",
+            "amount",
+            "currency",
+            "scenario",
+            "provider",
+            "provider_name",
+            "provider_reference",
+            "provider_status",
+            "broker_fault",
+            "state",
+            "state_label",
+            "reason",
+            "created",
+        ]
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
         data["reason"] = instance.display_reason(instance.reason)
-        invoice = getattr(instance, "crypto_invoice", None) if instance.provider == Provider.CRYPTO else None
+        invoice = (
+            getattr(instance, "crypto_invoice", None)
+            if instance.provider == Provider.CRYPTO
+            else None
+        )
         if invoice:
             data.update(crypto_asset=invoice.asset, crypto_network=invoice.network)
         return data
@@ -64,14 +106,18 @@ class SimulatedTransfer(serializers.Serializer):
         if not isinstance(self.initial_data["amount"], str):
             raise serializers.ValidationError({"amount": Errors.DECIMAL_AMOUNT})
         try:
-            attrs["units"] = str(crypto.parse_amount(attrs.pop("amount"), attrs["asset"]))
+            attrs["units"] = str(
+                crypto.parse_amount(attrs.pop("amount"), attrs["asset"])
+            )
         except ValueError as error:
             raise serializers.ValidationError({"amount": str(error)}) from error
         return attrs
 
 
 class WalletDialogEvent(serializers.Serializer):
-    kind = serializers.ChoiceField(choices=(WalletActivity.Kind.OPENED, WalletActivity.Kind.CLOSED))
+    kind = serializers.ChoiceField(
+        choices=(WalletActivity.Kind.OPENED, WalletActivity.Kind.CLOSED)
+    )
     dialog_id = serializers.UUIDField()
 
 
@@ -87,7 +133,18 @@ class PaymentView(serializers.ModelSerializer):
 
     class Meta:
         model = Payment
-        fields = ["id", "amount", "currency", "scenario", "state", "charges", "checks", "created", "buyer", "merchant"]
+        fields = [
+            "id",
+            "amount",
+            "currency",
+            "scenario",
+            "state",
+            "charges",
+            "checks",
+            "created",
+            "buyer",
+            "merchant",
+        ]
 
 
 class Callback(serializers.Serializer):

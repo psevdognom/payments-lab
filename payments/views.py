@@ -34,19 +34,47 @@ from rest_framework.views import APIView
 from infrastructure.messages import Events
 from infrastructure.observability import log_event
 
-from . import balances, crypto, crypto_gateway, diagnostics, flow, flow_report, services, topups, wallet_activity
+from . import (
+    balances,
+    crypto,
+    crypto_gateway,
+    diagnostics,
+    flow,
+    flow_report,
+    services,
+    topups,
+    wallet_activity,
+)
 from .errors import ErrorCode, Errors
 from .flow_codes import Action, FlowOutcome, Idempotency, Node
 from .forms import ProfileForm, StatisticsFilter
 from .messages import TOPUP_BROKER_CASES, TOPUP_CASES, Labels, PaymentText, TopUpText
 from .models import (
-    AccountBalance, BrokerFault, CURRENCIES, Payment, Profile, Role, Scenario, State, TopUp, TopUpState, TopUpStep,
+    AccountBalance,
+    BrokerFault,
+    CURRENCIES,
+    Payment,
+    Profile,
+    Role,
+    Scenario,
+    State,
+    TopUp,
+    TopUpState,
+    TopUpStep,
     WalletActivity,
 )
 from .permissions import is_buyer, is_lab_admin
 from .provider_codes import TOPUP_PROVIDER_LABELS
 from .serializers import (
-    AdminOrder, AdminTopUpOrder, BuyerSelection, Callback, Order, PaymentView, SimulatedTransfer, TopUpOrder, TopUpView,
+    AdminOrder,
+    AdminTopUpOrder,
+    BuyerSelection,
+    Callback,
+    Order,
+    PaymentView,
+    SimulatedTransfer,
+    TopUpOrder,
+    TopUpView,
     WalletDialogEvent,
 )
 from .statuses import CacheResult, TransferOutcome
@@ -107,8 +135,13 @@ def recent_count(account, rows, trace):
         value = cache.get(key)
     except RedisError as error:
         trace["result"] = CacheResult.FALLBACK
-        log_event(log, logging.WARNING, *Events.REDIS_READ_FAILED,
-                  action="panel_count_read", error_type=type(error).__name__)
+        log_event(
+            log,
+            logging.WARNING,
+            *Events.REDIS_READ_FAILED,
+            action="panel_count_read",
+            error_type=type(error).__name__,
+        )
         return rows.count()
     if value is not None:
         trace["result"] = CacheResult.HIT
@@ -120,8 +153,13 @@ def recent_count(account, rows, trace):
         cache.set(key, total, timeout=5)
     except RedisError as error:
         trace["result"] = CacheResult.WRITE_FAILED
-        log_event(log, logging.WARNING, *Events.REDIS_WRITE_FAILED,
-                  action="panel_count_write", error_type=type(error).__name__)
+        log_event(
+            log,
+            logging.WARNING,
+            *Events.REDIS_WRITE_FAILED,
+            action="panel_count_write",
+            error_type=type(error).__name__,
+        )
     return total
 
 
@@ -129,7 +167,9 @@ def spa_shell():
     try:
         index = (settings.SPA_BUILD_DIR / "index.html").open("rb")
     except FileNotFoundError:
-        return JsonResponse({"detail": Errors.BUILD_FRONTEND}, status=HTTPStatus.SERVICE_UNAVAILABLE)
+        return JsonResponse(
+            {"detail": Errors.BUILD_FRONTEND}, status=HTTPStatus.SERVICE_UNAVAILABLE
+        )
     return FileResponse(index, content_type="text/html; charset=utf-8")
 
 
@@ -145,8 +185,12 @@ class SPALoginView(LoginView):
             data = json.loads(request.body)
         except ValueError:
             data = None
-        if not isinstance(data, dict) or any(not isinstance(data.get(field), str) for field in ("username", "password")):
-            return JsonResponse({"detail": Errors.LOGIN_REQUIRED}, status=HTTPStatus.BAD_REQUEST)
+        if not isinstance(data, dict) or any(
+            not isinstance(data.get(field), str) for field in ("username", "password")
+        ):
+            return JsonResponse(
+                {"detail": Errors.LOGIN_REQUIRED}, status=HTTPStatus.BAD_REQUEST
+            )
         form = self.get_form_class()(request, data=data)
         return self.form_valid(form) if form.is_valid() else self.form_invalid(form)
 
@@ -169,8 +213,13 @@ class SPALogoutView(LogoutView):
 
 
 def account_data(account):
-    return {"id": account.pk, "display_name": account.display_name, "role": account.role,
-            "role_label": account.get_role_display(), "username": account.user.get_username()}
+    return {
+        "id": account.pk,
+        "display_name": account.display_name,
+        "role": account.role,
+        "role_label": account.get_role_display(),
+        "username": account.user.get_username(),
+    }
 
 
 @never_cache
@@ -179,12 +228,14 @@ def account_data(account):
 def session_status(request):
     user = request.user
     account = getattr(user, "profile", None)
-    return JsonResponse({
-        "authenticated": user.is_authenticated,
-        "username": user.get_username() if user.is_authenticated else None,
-        "administrator": is_lab_admin(user),
-        "account": account_data(account) if account is not None else None,
-    })
+    return JsonResponse(
+        {
+            "authenticated": user.is_authenticated,
+            "username": user.get_username() if user.is_authenticated else None,
+            "administrator": is_lab_admin(user),
+            "account": account_data(account) if account is not None else None,
+        }
+    )
 
 
 @never_cache
@@ -227,8 +278,14 @@ def profile(request):
 
 
 def breakdown(rows, field, choices):
-    counts = {row[field]: row["count"] for row in rows.order_by().values(field).annotate(count=Count("pk"))}
-    return [{"value": value, "label": label, "count": counts.get(value, 0)} for value, label in choices]
+    counts = {
+        row[field]: row["count"]
+        for row in rows.order_by().values(field).annotate(count=Count("pk"))
+    }
+    return [
+        {"value": value, "label": label, "count": counts.get(value, 0)}
+        for value, label in choices
+    ]
 
 
 @never_cache
@@ -253,7 +310,11 @@ def payment_diagnostics(request, payment_id):
 
 
 def active_accounts(role):
-    return Profile.objects.filter(role=role, user__is_active=True).select_related("user").order_by("display_name", "pk")
+    return (
+        Profile.objects.filter(role=role, user__is_active=True)
+        .select_related("user")
+        .order_by("display_name", "pk")
+    )
 
 
 class SPAAPIView(APIView):
@@ -271,7 +332,9 @@ class ProfileAPIView(SPAAPIView):
     def post(self, request):
         account = get_object_or_404(Profile, user=request.user)
         if not isinstance(request.data, dict):
-            return Response({"detail": Errors.DISPLAY_NAME_REQUIRED}, status=HTTPStatus.BAD_REQUEST)
+            return Response(
+                {"detail": Errors.DISPLAY_NAME_REQUIRED}, status=HTTPStatus.BAD_REQUEST
+            )
         form = ProfileForm(request.data, instance=account)
         if not form.is_valid():
             return Response({"errors": form.errors}, status=HTTPStatus.BAD_REQUEST)
@@ -283,20 +346,44 @@ class PanelAPIView(SPAAPIView):
         administrator = is_lab_admin(request.user)
         can_create = administrator or is_buyer(request.user)
         rows = visible_payments(request.user)
-        page = payment_page(ordered_payments(rows), request.query_params.get("page", 1)) if administrator else None
+        page = (
+            payment_page(ordered_payments(rows), request.query_params.get("page", 1))
+            if administrator
+            else None
+        )
         cache_trace = {}
-        return Response({
-            "total": page.paginator.count if page is not None else recent_count(request.user.profile, rows, cache_trace),
-            "cache": cache_trace,
-            "page": {"number": page.number, "pages": page.paginator.num_pages} if page is not None else None,
-            "scenarios": dict(Scenario.choices),
-            "states": dict(State.choices),
-            "currencies": CURRENCIES,
-            "can_create": can_create,
-            "buyers": [account_data(item) for item in active_accounts(Role.BUYER)] if administrator else [],
-            "merchants": [{"id": item.pk, "display_name": item.display_name}
-                          for item in active_accounts(Role.MERCHANT)] if can_create else [],
-        })
+        return Response(
+            {
+                "total": (
+                    page.paginator.count
+                    if page is not None
+                    else recent_count(request.user.profile, rows, cache_trace)
+                ),
+                "cache": cache_trace,
+                "page": (
+                    {"number": page.number, "pages": page.paginator.num_pages}
+                    if page is not None
+                    else None
+                ),
+                "scenarios": dict(Scenario.choices),
+                "states": dict(State.choices),
+                "currencies": CURRENCIES,
+                "can_create": can_create,
+                "buyers": (
+                    [account_data(item) for item in active_accounts(Role.BUYER)]
+                    if administrator
+                    else []
+                ),
+                "merchants": (
+                    [
+                        {"id": item.pk, "display_name": item.display_name}
+                        for item in active_accounts(Role.MERCHANT)
+                    ]
+                    if can_create
+                    else []
+                ),
+            }
+        )
 
 
 class TopUpOptionsAPIView(SPAAPIView):
@@ -307,20 +394,34 @@ class TopUpOptionsAPIView(SPAAPIView):
         administrator = is_lab_admin(request.user)
         if administrator and not lab:
             raise PermissionDenied
-        return Response({
-            "buyers": [account_data(item) for item in active_accounts(Role.BUYER)] if administrator else [],
-            "currencies": CURRENCIES,
-            "cases": [{"scenario": scenario, "fault": fault, "label": label, "help": help_text}
-                      for scenario, fault, label, help_text in TOPUP_CASES + (TOPUP_BROKER_CASES if lab else ())],
-            "scenarios": {value: label for value, _, label, _ in TOPUP_CASES},
-            "providers": TOPUP_PROVIDER_LABELS,
-            "crypto_asset_labels": crypto.ASSET_LABELS,
-            "crypto_networks": crypto.NETWORKS_BY_ASSET,
-            "crypto_network_labels": crypto.NETWORK_LABELS,
-            "broker_faults": dict(BrokerFault.choices),
-            "states": dict(TopUpState.choices),
-            "steps": dict(TopUpStep.Kind.choices),
-        })
+        return Response(
+            {
+                "buyers": (
+                    [account_data(item) for item in active_accounts(Role.BUYER)]
+                    if administrator
+                    else []
+                ),
+                "currencies": CURRENCIES,
+                "cases": [
+                    {
+                        "scenario": scenario,
+                        "fault": fault,
+                        "label": label,
+                        "help": help_text,
+                    }
+                    for scenario, fault, label, help_text in TOPUP_CASES
+                    + (TOPUP_BROKER_CASES if lab else ())
+                ],
+                "scenarios": {value: label for value, _, label, _ in TOPUP_CASES},
+                "providers": TOPUP_PROVIDER_LABELS,
+                "crypto_asset_labels": crypto.ASSET_LABELS,
+                "crypto_networks": crypto.NETWORKS_BY_ASSET,
+                "crypto_network_labels": crypto.NETWORK_LABELS,
+                "broker_faults": dict(BrokerFault.choices),
+                "states": dict(TopUpState.choices),
+                "steps": dict(TopUpStep.Kind.choices),
+            }
+        )
 
 
 class StatisticsAPIView(SPAAPIView):
@@ -332,52 +433,106 @@ class StatisticsAPIView(SPAAPIView):
         if administrator:
             filters = StatisticsFilter(request.query_params)
             field = filters.fields["profile"]
-            profiles = [{"id": item.pk, "label": field.label_from_instance(item)} for item in field.queryset]
+            profiles = [
+                {"id": item.pk, "label": field.label_from_instance(item)}
+                for item in field.queryset
+            ]
             if not filters.is_valid():
-                return Response({"errors": filters.errors, "profiles": profiles}, status=HTTPStatus.BAD_REQUEST)
+                return Response(
+                    {"errors": filters.errors, "profiles": profiles},
+                    status=HTTPStatus.BAD_REQUEST,
+                )
             selected = filters.cleaned_data["profile"]
         else:
             selected = request.user.profile
-        rows = payments_for_profile(selected) if selected is not None else Payment.objects.all()
+        rows = (
+            payments_for_profile(selected)
+            if selected is not None
+            else Payment.objects.all()
+        )
         states = breakdown(rows, "state", State.choices)
         counts = {row["value"]: row["count"] for row in states}
         succeeded, declined = counts[State.SUCCEEDED], counts[State.DECLINED]
         finalized = succeeded + declined
         amounts = {
             row["currency"]: row["amount"]
-            for row in rows.filter(state=State.SUCCEEDED).order_by().values("currency").annotate(amount=Sum("amount"))
+            for row in rows.filter(state=State.SUCCEEDED)
+            .order_by()
+            .values("currency")
+            .annotate(amount=Sum("amount"))
         }
-        return Response({
-            "profiles": profiles, "selected_profile": account_data(selected) if selected else None,
-            "total": sum(counts.values()), "succeeded": succeeded, "declined": declined,
-            "success_rate": str(Decimal(succeeded) * 100 / finalized) if finalized else None,
-            "states": states, "scenarios": breakdown(rows, "scenario", Scenario.choices),
-            "amounts": {currency: str(Decimal(amounts.get(currency, 0)).scaleb(-2)) for currency in CURRENCIES},
-        })
+        return Response(
+            {
+                "profiles": profiles,
+                "selected_profile": account_data(selected) if selected else None,
+                "total": sum(counts.values()),
+                "succeeded": succeeded,
+                "declined": declined,
+                "success_rate": (
+                    str(Decimal(succeeded) * 100 / finalized) if finalized else None
+                ),
+                "states": states,
+                "scenarios": breakdown(rows, "scenario", Scenario.choices),
+                "amounts": {
+                    currency: str(Decimal(amounts.get(currency, 0)).scaleb(-2))
+                    for currency in CURRENCIES
+                },
+            }
+        )
 
 
 class PaymentDiagnosticsAPIView(SPAAPIView):
     def get(self, request, payment_id):
         if not is_lab_admin(request.user):
             raise PermissionDenied
-        payment = get_object_or_404(Payment.objects.select_related("buyer", "merchant"), pk=payment_id)
+        payment = get_object_or_404(
+            Payment.objects.select_related("buyer", "merchant"), pk=payment_id
+        )
         psp_status, psp = diagnostics.psp_record(payment.pk)
         audit_status, audit = diagnostics.audit_records(payment.pk)
-        return Response({
-            "payment": {**PaymentView(payment).data, "key": payment.key,
-                        "state_label": payment.get_state_display(), "scenario_label": payment.get_scenario_display()},
-            "entries": list(payment.entries.order_by("pk").values("id", "state", "reason", "created")),
-            "receipts": list(payment.receipt_set.order_by("created", "pk").values("event_id", "state", "deliveries", "created")),
-            "jobs": list(payment.job_set.order_by("pk").values("id", "kind", "generation", "done", "due", "publish_after")),
-            "psp_status": psp_status, "psp": psp, "audit_status": audit_status, "audit": audit,
-        })
+        return Response(
+            {
+                "payment": {
+                    **PaymentView(payment).data,
+                    "key": payment.key,
+                    "state_label": payment.get_state_display(),
+                    "scenario_label": payment.get_scenario_display(),
+                },
+                "entries": list(
+                    payment.entries.order_by("pk").values(
+                        "id", "state", "reason", "created"
+                    )
+                ),
+                "receipts": list(
+                    payment.receipt_set.order_by("created", "pk").values(
+                        "event_id", "state", "deliveries", "created"
+                    )
+                ),
+                "jobs": list(
+                    payment.job_set.order_by("pk").values(
+                        "id", "kind", "generation", "done", "due", "publish_after"
+                    )
+                ),
+                "psp_status": psp_status,
+                "psp": psp,
+                "audit_status": audit_status,
+                "audit": audit,
+            }
+        )
 
 
 def order_response(operation, created, serializer, started):
     status = HTTPStatus.CREATED if created else HTTPStatus.OK
     data = serializer(operation).data
-    flow.record(operation, Node.WEB, Node.CLIENT, Action.RESPONSE, status_code=status, state=operation.state,
-                duration_ms=round((timezone.now() - started).total_seconds() * 1000))
+    flow.record(
+        operation,
+        Node.WEB,
+        Node.CLIENT,
+        Action.RESPONSE,
+        status_code=status,
+        state=operation.state,
+        duration_ms=round((timezone.now() - started).total_seconds() * 1000),
+    )
     return Response(data, status=status)
 
 
@@ -387,12 +542,40 @@ def conflict_response(error, order, started):
     if operation is not None:
         # The service resolved this operation inside the caller's buyer/key scope.
         data["operation_id"] = str(operation.pk)
-        detail = {k: v for k, v in order.items() if k in ("amount", "currency", "scenario", "provider", "broker_fault")}
-        flow.record(operation, Node.CLIENT, Node.WEB, Action.REQUEST, at=started, method="POST", **detail)
-        flow.record(operation, Node.WEB, Node.POSTGRES, Action.CONFLICT, FlowOutcome.ERROR, idempotency=Idempotency.CONFLICT,
-                    changed_fields=", ".join(k for k, v in detail.items() if getattr(operation, k) != v))
-        flow.record(operation, Node.WEB, Node.CLIENT, Action.RESPONSE, FlowOutcome.ERROR,
-                    status_code=HTTPStatus.CONFLICT, state=operation.state)
+        detail = {
+            k: v
+            for k, v in order.items()
+            if k in ("amount", "currency", "scenario", "provider", "broker_fault")
+        }
+        flow.record(
+            operation,
+            Node.CLIENT,
+            Node.WEB,
+            Action.REQUEST,
+            at=started,
+            method="POST",
+            **detail,
+        )
+        flow.record(
+            operation,
+            Node.WEB,
+            Node.POSTGRES,
+            Action.CONFLICT,
+            FlowOutcome.ERROR,
+            idempotency=Idempotency.CONFLICT,
+            changed_fields=", ".join(
+                k for k, v in detail.items() if getattr(operation, k) != v
+            ),
+        )
+        flow.record(
+            operation,
+            Node.WEB,
+            Node.CLIENT,
+            Action.RESPONSE,
+            FlowOutcome.ERROR,
+            status_code=HTTPStatus.CONFLICT,
+            state=operation.state,
+        )
     return Response(data, status=HTTPStatus.CONFLICT)
 
 
@@ -406,8 +589,11 @@ class TopUpFlowAPIView(SPAAPIView):
     permission_classes = [HasTopUpAccess]
 
     def get(self, request, topup_id):
-        topup = get_object_or_404(TopUp.objects.select_related("crypto_invoice"),
-                                  pk=topup_id, buyer=balance_owner(request))
+        topup = get_object_or_404(
+            TopUp.objects.select_related("crypto_invoice"),
+            pk=topup_id,
+            buyer=balance_owner(request),
+        )
         return Response(flow_report.report(topup, request.query_params.get("cursor")))
 
 
@@ -436,25 +622,36 @@ class PaymentsAPIView(APIView):
         started = timezone.now()
         administrator = is_lab_admin(request.user)
         if not administrator and request.user.profile.role != Role.BUYER:
-            return Response({"detail": Errors.PAYMENT_ACCESS}, status=HTTPStatus.FORBIDDEN)
+            return Response(
+                {"detail": Errors.PAYMENT_ACCESS}, status=HTTPStatus.FORBIDDEN
+            )
         key = request.headers.get("Idempotency-Key", "")
         if not IDEMPOTENCY_KEY.fullmatch(key):
-            return Response({"detail": Errors.INVALID_KEY}, status=HTTPStatus.BAD_REQUEST)
+            return Response(
+                {"detail": Errors.INVALID_KEY}, status=HTTPStatus.BAD_REQUEST
+            )
         form = (AdminOrder if administrator else Order)(data=request.data)
         form.is_valid(raise_exception=True)
         order = dict(form.validated_data)
         if not administrator:
             order["buyer"] = request.user.profile
         try:
-            payment, created = services.create_payment(key, submitted_at=started, **order)
+            payment, created = services.create_payment(
+                key, submitted_at=started, **order
+            )
         except balances.InsufficientFunds as error:
             log_event(log, logging.INFO, *Events.PAYMENT_INSUFFICIENT_FUNDS)
-            return Response({"code": ErrorCode.INSUFFICIENT_FUNDS, "detail": str(error)}, status=HTTPStatus.CONFLICT)
+            return Response(
+                {"code": ErrorCode.INSUFFICIENT_FUNDS, "detail": str(error)},
+                status=HTTPStatus.CONFLICT,
+            )
         except services.Conflict as error:
             log_event(log, logging.WARNING, *Events.PAYMENT_IDEMPOTENCY_CONFLICT)
             return conflict_response(error, order, started)
         if not created:
-            log_event(log, logging.INFO, *Events.PAYMENT_REPLAYED, payment_id=str(payment.pk))
+            log_event(
+                log, logging.INFO, *Events.PAYMENT_REPLAYED, payment_id=str(payment.pk)
+            )
         return order_response(payment, created, PaymentView, started)
 
 
@@ -467,12 +664,23 @@ class BalancesAPIView(APIView):
         account = balance_owner(request)
         if account.role not in (Role.BUYER, Role.MERCHANT):
             raise PermissionDenied
-        rows = {row.currency: row for row in AccountBalance.objects.filter(profile=account)}
-        return Response([
-            {"currency": currency, "available": str(rows[currency].available), "reserved": str(rows[currency].reserved)}
-            if currency in rows else {"currency": currency, "available": "0", "reserved": "0"}
-            for currency in CURRENCIES
-        ])
+        rows = {
+            row.currency: row for row in AccountBalance.objects.filter(profile=account)
+        }
+        return Response(
+            [
+                (
+                    {
+                        "currency": currency,
+                        "available": str(rows[currency].available),
+                        "reserved": str(rows[currency].reserved),
+                    }
+                    if currency in rows
+                    else {"currency": currency, "available": "0", "reserved": "0"}
+                )
+                for currency in CURRENCIES
+            ]
+        )
 
 
 @method_decorator(never_cache, name="dispatch")
@@ -481,14 +689,20 @@ class TopUpsAPIView(APIView):
     permission_classes = [HasTopUpAccess]
 
     def get(self, request):
-        rows = TopUp.objects.filter(buyer=balance_owner(request)).select_related("crypto_invoice").order_by("-created", "-pk")
+        rows = (
+            TopUp.objects.filter(buyer=balance_owner(request))
+            .select_related("crypto_invoice")
+            .order_by("-created", "-pk")
+        )
         return Response(TopUpView(rows[:PAYMENTS_PAGE_SIZE], many=True).data)
 
     def post(self, request):
         started = timezone.now()
         key = request.headers.get("Idempotency-Key", "")
         if not IDEMPOTENCY_KEY.fullmatch(key):
-            return Response({"detail": Errors.INVALID_KEY}, status=HTTPStatus.BAD_REQUEST)
+            return Response(
+                {"detail": Errors.INVALID_KEY}, status=HTTPStatus.BAD_REQUEST
+            )
         administrator = is_lab_admin(request.user)
         form = (AdminTopUpOrder if administrator else TopUpOrder)(data=request.data)
         form.is_valid(raise_exception=True)
@@ -516,7 +730,11 @@ class TopUpDetailAPIView(APIView):
     def get(self, request, topup_id):
         buyer = balance_owner(request)
         steps = TopUpStep.objects.filter(topup_id=OuterRef("pk")).order_by("pk")
-        history = ArraySubquery(steps.values(step=JSONObject(kind="kind", reason="reason", created="created")))
+        history = ArraySubquery(
+            steps.values(
+                step=JSONObject(kind="kind", reason="reason", created="created")
+            )
+        )
         rows = TopUp.objects.select_related("crypto_invoice").annotate(history=history)
         topup = get_object_or_404(rows, buyer=buyer, pk=topup_id)
         data = TopUpView(topup).data
@@ -534,13 +752,24 @@ class TopUpDetailAPIView(APIView):
                 "asset": invoice.asset,
                 "network": invoice.network,
                 "amount": crypto.format_amount(invoice.units, invoice.asset),
-                "destination": invoice.destination if invoice.expires_at is not None else None,
-                "expires_at": datetime.fromtimestamp(invoice.expires_at, UTC).isoformat() if invoice.expires_at else None,
+                "destination": (
+                    invoice.destination if invoice.expires_at is not None else None
+                ),
+                "expires_at": (
+                    datetime.fromtimestamp(invoice.expires_at, UTC).isoformat()
+                    if invoice.expires_at
+                    else None
+                ),
                 "transfer_id": invoice.transfer_id or None,
                 "confirmations": invoice.confirmations,
-                "required_confirmations": crypto.REQUIRED_CONFIRMATIONS[invoice.network],
+                "required_confirmations": crypto.REQUIRED_CONFIRMATIONS[
+                    invoice.network
+                ],
                 "status": crypto.invoice_status(
-                    invoice.expires_at, invoice.transfer_id, invoice.confirmations, invoice.network,
+                    invoice.expires_at,
+                    invoice.transfer_id,
+                    invoice.confirmations,
+                    invoice.network,
                     expired=topup.state == TopUpState.EXPIRED,
                 ),
             }
@@ -555,14 +784,18 @@ class CryptoWalletAPIView(APIView):
 
     def get_topup(self, request, topup_id):
         buyer = balance_owner(request)
-        return get_object_or_404(TopUp.objects.select_related("crypto_invoice"), buyer=buyer, pk=topup_id)
+        return get_object_or_404(
+            TopUp.objects.select_related("crypto_invoice"), buyer=buyer, pk=topup_id
+        )
 
     def post(self, request, topup_id):
         topup = self.get_topup(request, topup_id)
         invoice = getattr(topup, "crypto_invoice", None)
         if invoice is None or invoice.expires_at is None:
-            return Response({"code": ErrorCode.INVOICE_PENDING, "detail": Errors.INVOICE_PENDING},
-                            status=HTTPStatus.CONFLICT)
+            return Response(
+                {"code": ErrorCode.INVOICE_PENDING, "detail": Errors.INVOICE_PENDING},
+                status=HTTPStatus.CONFLICT,
+            )
         return self.handle_wallet_request(request, topup)
 
 
@@ -581,16 +814,33 @@ class SimulatedTransferAPIView(CryptoWalletAPIView):
             form = SimulatedTransfer(data=request.data)
             form.is_valid(raise_exception=True)
         except (ParseError, UnsupportedMediaType, ValidationError) as error:
-            wallet_activity.record(topup, request.user.pk, kind, http_status=error.status_code,
-                                   outcome=ErrorCode.INVALID_REQUEST)
+            wallet_activity.record(
+                topup,
+                request.user.pk,
+                kind,
+                http_status=error.status_code,
+                outcome=ErrorCode.INVALID_REQUEST,
+            )
             raise
         status, result = crypto_gateway.send_transfer(topup, form.validated_data)
         if status in (HTTPStatus.OK, HTTPStatus.CREATED):
-            outcome = TransferOutcome.ACCEPTED if status == HTTPStatus.CREATED else TransferOutcome.REPLAYED
-            wallet_activity.record(topup, request.user.pk, kind, http_status=status,
-                                   outcome=outcome, transfer_id=result)
+            outcome = (
+                TransferOutcome.ACCEPTED
+                if status == HTTPStatus.CREATED
+                else TransferOutcome.REPLAYED
+            )
+            wallet_activity.record(
+                topup,
+                request.user.pk,
+                kind,
+                http_status=status,
+                outcome=outcome,
+                transfer_id=result,
+            )
             return Response({"transfer_id": result}, status=status)
-        wallet_activity.record(topup, request.user.pk, kind, http_status=status, outcome=result)
+        wallet_activity.record(
+            topup, request.user.pk, kind, http_status=status, outcome=result
+        )
         detail = Errors.TRANSFER[result].format(provider=topup.provider_name)
         return Response({"code": result, "detail": detail}, status=status)
 
@@ -602,10 +852,17 @@ class PaymentDetailAPIView(APIView):
     permission_classes = [HasPaymentAccess]
 
     def get(self, request, payment_id):
-        payment = get_object_or_404(visible_payments(request.user).select_related("buyer", "merchant"), pk=payment_id)
+        payment = get_object_or_404(
+            visible_payments(request.user).select_related("buyer", "merchant"),
+            pk=payment_id,
+        )
         data = PaymentView(payment).data
-        data["history"] = list(payment.entries.order_by("id").values("state", "reason", "created"))
-        data["webhooks"] = list(payment.receipt_set.order_by("created").values("event_id", "deliveries"))
+        data["history"] = list(
+            payment.entries.order_by("id").values("state", "reason", "created")
+        )
+        data["webhooks"] = list(
+            payment.receipt_set.order_by("created").values("event_id", "deliveries")
+        )
         if is_lab_admin(request.user):
             data["diagnostics_url"] = reverse("payment_diagnostics", args=[payment.pk])
         return Response(data)
@@ -619,18 +876,28 @@ class PaymentReconcileAPIView(APIView):
 
     def post(self, request, payment_id):
         if is_lab_admin(request.user):
-            return Response({"detail": Errors.RECONCILIATION_ACCESS}, status=HTTPStatus.FORBIDDEN)
+            return Response(
+                {"detail": Errors.RECONCILIATION_ACCESS}, status=HTTPStatus.FORBIDDEN
+            )
         account = request.user.profile
         get_object_or_404(payments_for_profile(account), pk=payment_id)
         if account.role == Role.BUYER:
-            return Response({"detail": Errors.RECONCILIATION_ACCESS}, status=HTTPStatus.FORBIDDEN)
+            return Response(
+                {"detail": Errors.RECONCILIATION_ACCESS}, status=HTTPStatus.FORBIDDEN
+            )
         try:
             services.reconcile(payment_id)
         except services.Conflict as error:
             return Response({"detail": str(error)}, status=HTTPStatus.CONFLICT)
-        log_event(log, logging.INFO, *Events.PAYMENT_RECONCILE_REQUESTED,
-                  payment_id=str(payment_id))
-        return Response({"detail": PaymentText.RECONCILIATION_QUEUED}, status=HTTPStatus.ACCEPTED)
+        log_event(
+            log,
+            logging.INFO,
+            *Events.PAYMENT_RECONCILE_REQUESTED,
+            payment_id=str(payment_id),
+        )
+        return Response(
+            {"detail": PaymentText.RECONCILIATION_QUEUED}, status=HTTPStatus.ACCEPTED
+        )
 
 
 class PSPWebhookAPIView(APIView):
@@ -640,28 +907,69 @@ class PSPWebhookAPIView(APIView):
 
     def post(self, request):
         stamp = request.headers.get("X-Timestamp", "")
-        if not re.fullmatch(r"[0-9]{1,12}", stamp) or abs(time.time() - int(stamp)) > 300:
-            log_event(log, logging.WARNING, *Events.WEBHOOK_TIMESTAMP_REJECTED, reason=ErrorCode.INVALID_TIMESTAMP)
+        if (
+            not re.fullmatch(r"[0-9]{1,12}", stamp)
+            or abs(time.time() - int(stamp)) > 300
+        ):
+            log_event(
+                log,
+                logging.WARNING,
+                *Events.WEBHOOK_TIMESTAMP_REJECTED,
+                reason=ErrorCode.INVALID_TIMESTAMP,
+            )
             return Response(status=HTTPStatus.FORBIDDEN)
-        expected = hmac.new(settings.WEBHOOK_SECRET.encode(), stamp.encode() + b"." + request.body, hashlib.sha256)
-        if not hmac.compare_digest(expected.hexdigest().encode(), request.headers.get("X-Signature", "").encode()):
-            log_event(log, logging.WARNING, *Events.WEBHOOK_SIGNATURE_REJECTED, reason=ErrorCode.INVALID_SIGNATURE)
+        expected = hmac.new(
+            settings.WEBHOOK_SECRET.encode(),
+            stamp.encode() + b"." + request.body,
+            hashlib.sha256,
+        )
+        if not hmac.compare_digest(
+            expected.hexdigest().encode(),
+            request.headers.get("X-Signature", "").encode(),
+        ):
+            log_event(
+                log,
+                logging.WARNING,
+                *Events.WEBHOOK_SIGNATURE_REJECTED,
+                reason=ErrorCode.INVALID_SIGNATURE,
+            )
             return Response(status=HTTPStatus.FORBIDDEN)
         form = Callback(data=request.data)
         form.is_valid(raise_exception=True)
-        flow.record({"payment_id": form.validated_data["payment_id"]}, Node.PSP, Node.WEB, Action.WEBHOOK,
-                    signature_valid=True, event_id=str(form.validated_data["event_id"]),
-                    state=form.validated_data["state"], method="POST", route="/api/webhooks/psp/")
+        flow.record(
+            {"payment_id": form.validated_data["payment_id"]},
+            Node.PSP,
+            Node.WEB,
+            Action.WEBHOOK,
+            signature_valid=True,
+            event_id=str(form.validated_data["event_id"]),
+            state=form.validated_data["state"],
+            method="POST",
+            route="/api/webhooks/psp/",
+        )
         try:
             fresh = services.accept_event(form.validated_data)
         except Payment.DoesNotExist:
             return Response(status=HTTPStatus.NOT_FOUND)
         except services.Conflict as error:
-            flow.record({"payment_id": form.validated_data["payment_id"]}, Node.WEB, Node.PSP, Action.WEBHOOK_CONFLICT,
-                        FlowOutcome.ERROR, status_code=HTTPStatus.CONFLICT, reason=str(error))
-            log_event(log, logging.WARNING, *Events.WEBHOOK_CONFLICT,
-                      event_id=str(form.validated_data["event_id"]), payment_id=str(form.validated_data["payment_id"]),
-                      state=str(form.validated_data["state"]), reason=str(error))
+            flow.record(
+                {"payment_id": form.validated_data["payment_id"]},
+                Node.WEB,
+                Node.PSP,
+                Action.WEBHOOK_CONFLICT,
+                FlowOutcome.ERROR,
+                status_code=HTTPStatus.CONFLICT,
+                reason=str(error),
+            )
+            log_event(
+                log,
+                logging.WARNING,
+                *Events.WEBHOOK_CONFLICT,
+                event_id=str(form.validated_data["event_id"]),
+                payment_id=str(form.validated_data["payment_id"]),
+                state=str(form.validated_data["state"]),
+                reason=str(error),
+            )
             return Response({"detail": str(error)}, status=HTTPStatus.CONFLICT)
         return Response({"duplicate": not fresh})
 

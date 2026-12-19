@@ -20,23 +20,56 @@ log = logging.getLogger(__name__)
 
 def _start_request(fields, method, route, **payload):
     source = Node.WEB if fields["action"] == ProviderAction.TRANSFER else Node.WORKER
-    flow.record(fields, source, Node.PSP, Action.PSP_REQUEST, FlowOutcome.ACTIVE, method=method, route=route,
-                kind=fields["action"], **payload)
+    flow.record(
+        fields,
+        source,
+        Node.PSP,
+        Action.PSP_REQUEST,
+        FlowOutcome.ACTIVE,
+        method=method,
+        route=route,
+        kind=fields["action"],
+        **payload,
+    )
     return monotonic()
 
 
 def _log_request(started, *, status_code=None, error=None, **fields):
-    server_error = status_code is not None and status_code >= HTTPStatus.INTERNAL_SERVER_ERROR
-    level = logging.WARNING if error or status_code == HTTPStatus.TOO_MANY_REQUESTS or server_error else logging.INFO
-    failed = error is not None or (status_code is not None and status_code >= HTTPStatus.BAD_REQUEST)
+    server_error = (
+        status_code is not None and status_code >= HTTPStatus.INTERNAL_SERVER_ERROR
+    )
+    level = (
+        logging.WARNING
+        if error or status_code == HTTPStatus.TOO_MANY_REQUESTS or server_error
+        else logging.INFO
+    )
+    failed = error is not None or (
+        status_code is not None and status_code >= HTTPStatus.BAD_REQUEST
+    )
     target = Node.WEB if fields["action"] == ProviderAction.TRANSFER else Node.WORKER
-    flow.record(fields, Node.PSP, target, Action.PSP_RESULT, FlowOutcome.ERROR if failed else FlowOutcome.OK,
-                status_code=status_code, duration_ms=round((monotonic() - started) * 1000),
-                provider=fields.get("provider"), provider_reference=fields.get("provider_reference"),
-                kind=fields["action"], result=fields.get("outcome"), error_type=type(error).__name__ if error else None)
-    log_event(log, level, *Events.PSP_REQUEST, status_code=status_code,
-              error_type=type(error).__name__ if error else None,
-              duration_ms=round((monotonic() - started) * 1000), **fields)
+    flow.record(
+        fields,
+        Node.PSP,
+        target,
+        Action.PSP_RESULT,
+        FlowOutcome.ERROR if failed else FlowOutcome.OK,
+        status_code=status_code,
+        duration_ms=round((monotonic() - started) * 1000),
+        provider=fields.get("provider"),
+        provider_reference=fields.get("provider_reference"),
+        kind=fields["action"],
+        result=fields.get("outcome"),
+        error_type=type(error).__name__ if error else None,
+    )
+    log_event(
+        log,
+        level,
+        *Events.PSP_REQUEST,
+        status_code=status_code,
+        error_type=type(error).__name__ if error else None,
+        duration_ms=round((monotonic() - started) * 1000),
+        **fields,
+    )
 
 
 @dataclass(frozen=True)
@@ -50,14 +83,30 @@ class Result:
 
 def contact(payment, action):
     endpoint = f"{settings.PSP_URL}/charges/{payment.pk}"
-    fields = {"payment_id": str(payment.pk), "action": action, "generation": payment.generation}
-    started = _start_request(fields, "POST" if action == JobKind.CHARGE else "GET", "/charges/{payment_id}",
-                             amount=payment.amount, currency=payment.currency, scenario=payment.scenario)
+    fields = {
+        "payment_id": str(payment.pk),
+        "action": action,
+        "generation": payment.generation,
+    }
+    started = _start_request(
+        fields,
+        "POST" if action == JobKind.CHARGE else "GET",
+        "/charges/{payment_id}",
+        amount=payment.amount,
+        currency=payment.currency,
+        scenario=payment.scenario,
+    )
     try:
         if action == JobKind.CHARGE:
-            response = requests.post(endpoint, json={
-                "amount": payment.amount, "currency": payment.currency, "scenario": payment.scenario,
-            }, timeout=(1, 1.5))
+            response = requests.post(
+                endpoint,
+                json={
+                    "amount": payment.amount,
+                    "currency": payment.currency,
+                    "scenario": payment.scenario,
+                },
+                timeout=(1, 1.5),
+            )
         else:
             response = requests.get(endpoint, timeout=(1, 1.5))
         _log_request(started, status_code=response.status_code, **fields)
@@ -65,18 +114,40 @@ def contact(payment, action):
             return Result(Outcome.MISSING, ProviderText.CHARGE_MISSING)
         if response.status_code == HTTPStatus.TOO_MANY_REQUESTS:
             header = response.headers.get("Retry-After", "")
-            delay = int(header) if header.isascii() and header.isdigit() and len(header) < 8 else 5
-            return Result(Outcome.LIMITED, ProviderText.PSP_STATUS.format(code=response.status_code), max(1, delay))
+            delay = (
+                int(header)
+                if header.isascii() and header.isdigit() and len(header) < 8
+                else 5
+            )
+            return Result(
+                Outcome.LIMITED,
+                ProviderText.PSP_STATUS.format(code=response.status_code),
+                max(1, delay),
+            )
         if response.status_code >= HTTPStatus.INTERNAL_SERVER_ERROR:
-            return Result(Outcome.UNKNOWN, ProviderText.PSP_STATUS.format(code=response.status_code))
+            return Result(
+                Outcome.UNKNOWN,
+                ProviderText.PSP_STATUS.format(code=response.status_code),
+            )
         if response.status_code in (HTTPStatus.OK, HTTPStatus.PAYMENT_REQUIRED):
             data = response.json()
-            if (data.get("payment_id") == str(payment.pk) and data.get("amount") == payment.amount
-                    and data.get("currency") == payment.currency
-                    and data.get("state") in (Outcome.SUCCEEDED, Outcome.DECLINED)):
-                return Result(Outcome(data["state"]), ProviderText.PSP_HTTP.format(code=response.status_code))
-        log_event(log, logging.WARNING, *Events.PAYMENT_RESPONSE_UNEXPECTED,
-                  status_code=response.status_code, **fields)
+            if (
+                data.get("payment_id") == str(payment.pk)
+                and data.get("amount") == payment.amount
+                and data.get("currency") == payment.currency
+                and data.get("state") in (Outcome.SUCCEEDED, Outcome.DECLINED)
+            ):
+                return Result(
+                    Outcome(data["state"]),
+                    ProviderText.PSP_HTTP.format(code=response.status_code),
+                )
+        log_event(
+            log,
+            logging.WARNING,
+            *Events.PAYMENT_RESPONSE_UNEXPECTED,
+            status_code=response.status_code,
+            **fields,
+        )
         return Result(Outcome.UNKNOWN, ProviderText.UNEXPECTED)
     except requests.Timeout as error:
         _log_request(started, error=error, outcome=Outcome.TIMEOUT, **fields)
@@ -89,16 +160,28 @@ def contact(payment, action):
 def submit_topup(topup, *, provider):
     endpoint = f"{settings.PSP_URL}/topups/{topup.pk}"
     fields = {"topup_id": str(topup.pk), "action": JobKind.SUBMIT, "provider": provider}
-    started = _start_request(fields, "POST", "/topups/{topup_id}", provider=provider,
-                             amount=topup.amount, currency=topup.currency, scenario=topup.scenario,
-                             idempotency="topup_id")
+    started = _start_request(
+        fields,
+        "POST",
+        "/topups/{topup_id}",
+        provider=provider,
+        amount=topup.amount,
+        currency=topup.currency,
+        scenario=topup.scenario,
+        idempotency="topup_id",
+    )
     try:
         response = requests.post(
             endpoint,
             json={
-                "amount": topup.amount, "currency": topup.currency, "scenario": topup.scenario, "provider": provider,
+                "amount": topup.amount,
+                "currency": topup.currency,
+                "scenario": topup.scenario,
+                "provider": provider,
             },
-            headers={"Idempotency-Key": str(topup.pk)}, timeout=(1, 1.5), allow_redirects=False,
+            headers={"Idempotency-Key": str(topup.pk)},
+            timeout=(1, 1.5),
+            allow_redirects=False,
         )
         _log_request(started, status_code=response.status_code, **fields)
         return ProviderText.SUBMIT.format(code=response.status_code)
@@ -120,7 +203,9 @@ def verify_topup(topup, *, provider):
         if response.status_code == HTTPStatus.NOT_FOUND:
             return Result(Outcome.MISSING, ProviderText.TOPUP_MISSING)
         if response.status_code != HTTPStatus.OK:
-            return Result(Outcome.UNKNOWN, ProviderText.VERIFY.format(code=response.status_code))
+            return Result(
+                Outcome.UNKNOWN, ProviderText.VERIFY.format(code=response.status_code)
+            )
         data = response.json()
     except requests.Timeout as error:
         _log_request(started, error=error, outcome=Outcome.TIMEOUT, **fields)
@@ -139,5 +224,9 @@ def verify_topup(topup, *, provider):
     ):
         log_event(log, logging.WARNING, *Events.TOPUP_RESPONSE_UNEXPECTED, **fields)
         return Result(Outcome.UNKNOWN, ProviderText.PSP_MISMATCH)
-    reason = ProviderText.CONFIRMED if data["state"] == Outcome.SUCCEEDED else ProviderText.DECLINED
+    reason = (
+        ProviderText.CONFIRMED
+        if data["state"] == Outcome.SUCCEEDED
+        else ProviderText.DECLINED
+    )
     return Result(Outcome(data["state"]), reason)

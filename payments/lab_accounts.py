@@ -16,9 +16,13 @@ def set_generated_password(user):
 
 @transaction.atomic
 def ensure_account(username, role, display_name):
-    user, created = get_user_model().objects.select_for_update().get_or_create(username=username)
+    user, created = (
+        get_user_model().objects.select_for_update().get_or_create(username=username)
+    )
     if created:
-        profile = Profile.objects.create(user=user, role=role, display_name=display_name)
+        profile = Profile.objects.create(
+            user=user, role=role, display_name=display_name
+        )
         return profile, set_generated_password(user)
     profile = Profile.objects.filter(user=user, role=role).first()
     if profile is None:

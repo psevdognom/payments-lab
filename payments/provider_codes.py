@@ -1,4 +1,5 @@
 """Provider API values shared by the gateways and the standalone mock server."""
+
 from enum import IntEnum, StrEnum
 
 

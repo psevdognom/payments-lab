@@ -5,7 +5,9 @@ class CommandText:
     CREATE_ACCOUNT = "Создаёт аккаунт покупателя или мерчанта и выдаёт пароль для входа"
     FUND_ACCOUNT = "Пополняет тестовый баланс покупателя в копейках или центах"
     RELAY = "Доставляет готовые команды outbox в RabbitMQ"
-    SEED_PAYMENTS = "Проводит 100 тестовых платежей через Mock PSP и проверяет результаты"
+    SEED_PAYMENTS = (
+        "Проводит 100 тестовых платежей через Mock PSP и проверяет результаты"
+    )
     TIMEOUT = "Время ожидания результатов в секундах"
     ACCOUNTS_ONLY = "Создаёт аккаунты без отправки платежей"
     SMOKE = "Создаёт шесть тестовых платежей и проверяет весь стек"
@@ -22,11 +24,15 @@ class CommandText:
 
 class CommandErrors:
     RESERVED_USERNAME = "Это имя для входа зарезервировано стендом"
-    ACCOUNT_EXISTS = "Аккаунт уже существует. Для смены пароля используйте changepassword."
+    ACCOUNT_EXISTS = (
+        "Аккаунт уже существует. Для смены пароля используйте changepassword."
+    )
     BUYER_NOT_FOUND = "Покупатель не найден"
     INVALID_TIMEOUT = "Время ожидания должно быть положительным"
     ORDER_CHANGED = "Параметры тестового платежа {key} изменились: {error}"
-    FUND_BUYER = "{key}: пополните баланс через fund_lab_account {buyer} {currency} <сумма>"
+    FUND_BUYER = (
+        "{key}: пополните баланс через fund_lab_account {buyer} {currency} <сумма>"
+    )
     PENDING_PAYMENTS = "Истекло время ожидания ({count}): {payments}"
     WRONG_STATE = "{payment}: ожидался {expected}, получен {actual}"
     UNEXPECTED_RECEIPTS = "{payment}: неожиданные квитанции webhook {deliveries}"

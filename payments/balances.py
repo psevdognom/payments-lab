@@ -16,7 +16,8 @@ class BalanceLimitExceeded(ValueError):
 
 def _lock_balance(profile_id, currency):
     balance, _ = AccountBalance.objects.select_for_update().get_or_create(
-        profile_id=profile_id, currency=currency,
+        profile_id=profile_id,
+        currency=currency,
     )
     return balance
 

@@ -9,7 +9,15 @@ from . import crypto
 from .messages import TopUpText
 from .provider_codes import DEFAULT_TOPUP_PROVIDER, TOPUP_PROVIDER_LABELS, Provider
 from .statuses import (
-    CURRENCIES, TOPUP_SCENARIOS, BrokerFault, JobKind, Role, Scenario, State, TopUpState, TopUpStepKind,
+    CURRENCIES,
+    TOPUP_SCENARIOS,
+    BrokerFault,
+    JobKind,
+    Role,
+    Scenario,
+    State,
+    TopUpState,
+    TopUpStepKind,
     WalletActivityKind,
 )
 
@@ -27,26 +35,36 @@ class Profile(models.Model):
 
 class AccountBalance(models.Model):
     profile = models.ForeignKey(Profile, on_delete=models.PROTECT)
-    currency = models.CharField(max_length=3, choices=[(code, code) for code in CURRENCIES])
+    currency = models.CharField(
+        max_length=3, choices=[(code, code) for code in CURRENCIES]
+    )
     available = models.PositiveBigIntegerField(default=0)
     reserved = models.PositiveBigIntegerField(default=0)
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(fields=["profile", "currency"], name="account_balance_profile_currency"),
+            models.UniqueConstraint(
+                fields=["profile", "currency"], name="account_balance_profile_currency"
+            ),
         ]
 
 
 class Payment(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     key = models.CharField(max_length=96)
-    buyer = models.ForeignKey(Profile, null=True, on_delete=models.PROTECT, related_name="purchases")
-    merchant = models.ForeignKey(Profile, on_delete=models.PROTECT, related_name="sales")
+    buyer = models.ForeignKey(
+        Profile, null=True, on_delete=models.PROTECT, related_name="purchases"
+    )
+    merchant = models.ForeignKey(
+        Profile, on_delete=models.PROTECT, related_name="sales"
+    )
     amount = models.PositiveBigIntegerField()
     currency = models.CharField(max_length=3)
     scenario = models.CharField(max_length=16, choices=Scenario.choices)
     tracks_balance = models.BooleanField(default=False, editable=False)
-    state = models.CharField(max_length=16, choices=State.choices, default=State.PENDING)
+    state = models.CharField(
+        max_length=16, choices=State.choices, default=State.PENDING
+    )
     charges = models.PositiveIntegerField(default=0)
     checks = models.PositiveIntegerField(default=0)
     generation = models.PositiveIntegerField(default=0)
@@ -54,9 +72,14 @@ class Payment(models.Model):
 
     class Meta:
         constraints = [
-            models.CheckConstraint(condition=models.Q(amount__gt=0), name="positive_amount"),
-            models.UniqueConstraint(fields=["buyer", "merchant", "key"], nulls_distinct=False,
-                                    name="payment_buyer_merchant_key"),
+            models.CheckConstraint(
+                condition=models.Q(amount__gt=0), name="positive_amount"
+            ),
+            models.UniqueConstraint(
+                fields=["buyer", "merchant", "key"],
+                nulls_distinct=False,
+                name="payment_buyer_merchant_key",
+            ),
         ]
 
 
@@ -65,20 +88,38 @@ class TopUp(models.Model):
     buyer = models.ForeignKey(Profile, on_delete=models.PROTECT, related_name="topups")
     key = models.CharField(max_length=96)
     amount = models.PositiveBigIntegerField()
-    currency = models.CharField(max_length=3, choices=[(code, code) for code in CURRENCIES])
-    scenario = models.CharField(max_length=16, choices=[(item.value, item.label) for item in TOPUP_SCENARIOS])
-    provider = models.CharField(max_length=8, choices=TOPUP_PROVIDER_LABELS, default=DEFAULT_TOPUP_PROVIDER)
+    currency = models.CharField(
+        max_length=3, choices=[(code, code) for code in CURRENCIES]
+    )
+    scenario = models.CharField(
+        max_length=16, choices=[(item.value, item.label) for item in TOPUP_SCENARIOS]
+    )
+    provider = models.CharField(
+        max_length=8, choices=TOPUP_PROVIDER_LABELS, default=DEFAULT_TOPUP_PROVIDER
+    )
     provider_reference = models.CharField(max_length=32, blank=True)
     provider_status = models.CharField(max_length=32, blank=True)
-    broker_fault = models.CharField(max_length=8, choices=BrokerFault.choices, default=BrokerFault.NONE)
-    state = models.CharField(max_length=16, choices=TopUpState.choices, default=TopUpState.PENDING)
+    broker_fault = models.CharField(
+        max_length=8, choices=BrokerFault.choices, default=BrokerFault.NONE
+    )
+    state = models.CharField(
+        max_length=16, choices=TopUpState.choices, default=TopUpState.PENDING
+    )
     reason = models.CharField(max_length=120, default=TopUpText.ACCEPTED)
     created = models.DateTimeField(auto_now_add=True)
 
     @property
     def provider_name(self):
-        invoice = getattr(self, "crypto_invoice", None) if self.provider == Provider.CRYPTO else None
-        return crypto.ASSET_LABELS[invoice.asset] if invoice else self.get_provider_display()
+        invoice = (
+            getattr(self, "crypto_invoice", None)
+            if self.provider == Provider.CRYPTO
+            else None
+        )
+        return (
+            crypto.ASSET_LABELS[invoice.asset]
+            if invoice
+            else self.get_provider_display()
+        )
 
     @property
     def state_label(self):
@@ -94,13 +135,17 @@ class TopUp(models.Model):
 
     class Meta:
         constraints = [
-            models.CheckConstraint(condition=models.Q(amount__gt=0), name="topup_positive_amount"),
+            models.CheckConstraint(
+                condition=models.Q(amount__gt=0), name="topup_positive_amount"
+            ),
             models.UniqueConstraint(fields=["buyer", "key"], name="topup_buyer_key"),
         ]
 
 
 class CryptoInvoice(models.Model):
-    topup = models.OneToOneField(TopUp, on_delete=models.CASCADE, related_name="crypto_invoice")
+    topup = models.OneToOneField(
+        TopUp, on_delete=models.CASCADE, related_name="crypto_invoice"
+    )
     asset = models.CharField(max_length=4)
     network = models.CharField(max_length=8)
     units = models.DecimalField(max_digits=30, decimal_places=0)
@@ -123,7 +168,9 @@ class TopUpStep(models.Model):
 
 
 class Entry(models.Model):
-    payment = models.ForeignKey(Payment, related_name="entries", on_delete=models.CASCADE)
+    payment = models.ForeignKey(
+        Payment, related_name="entries", on_delete=models.CASCADE
+    )
     state = models.CharField(max_length=16)
     reason = models.CharField(max_length=120)
     created = models.DateTimeField(auto_now_add=True)
@@ -143,7 +190,10 @@ class WalletActivity(models.Model):
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(fields=["topup", "actor_id", "kind", "dialog_id"], name="wallet_dialog_event"),
+            models.UniqueConstraint(
+                fields=["topup", "actor_id", "kind", "dialog_id"],
+                name="wallet_dialog_event",
+            ),
         ]
 
 
@@ -152,7 +202,9 @@ class Job(models.Model):
     topup = models.OneToOneField(TopUp, null=True, on_delete=models.CASCADE)
     kind = models.CharField(max_length=8)
     entry = models.OneToOneField(Entry, null=True, on_delete=models.CASCADE)
-    wallet_activity = models.OneToOneField(WalletActivity, null=True, on_delete=models.CASCADE)
+    wallet_activity = models.OneToOneField(
+        WalletActivity, null=True, on_delete=models.CASCADE
+    )
     generation = models.PositiveIntegerField(default=0)
     due = models.DateTimeField(default=timezone.now)
     publish_after = models.DateTimeField(default=timezone.now)
@@ -163,13 +215,32 @@ class Job(models.Model):
         return "audit" if self.kind == JobKind.AUDIT else "payments"
 
     class Meta:
-        indexes = [models.Index(fields=["publish_after", "due"], condition=models.Q(done=False), name="jobs_ready")]
+        indexes = [
+            models.Index(
+                fields=["publish_after", "due"],
+                condition=models.Q(done=False),
+                name="jobs_ready",
+            )
+        ]
         constraints = [
             models.CheckConstraint(
-                condition=models.Q(payment__isnull=False, topup__isnull=True, wallet_activity__isnull=True)
-                | models.Q(payment__isnull=True, topup__isnull=False, wallet_activity__isnull=True)
-                | models.Q(payment__isnull=True, topup__isnull=True, wallet_activity__isnull=False,
-                           entry__isnull=True, kind=JobKind.AUDIT),
+                condition=models.Q(
+                    payment__isnull=False,
+                    topup__isnull=True,
+                    wallet_activity__isnull=True,
+                )
+                | models.Q(
+                    payment__isnull=True,
+                    topup__isnull=False,
+                    wallet_activity__isnull=True,
+                )
+                | models.Q(
+                    payment__isnull=True,
+                    topup__isnull=True,
+                    wallet_activity__isnull=False,
+                    entry__isnull=True,
+                    kind=JobKind.AUDIT,
+                ),
                 name="job_has_one_operation",
             ),
         ]
@@ -184,8 +255,12 @@ class Receipt(models.Model):
 
 
 class FlowEvent(models.Model):
-    payment = models.ForeignKey(Payment, null=True, related_name="flow_events", on_delete=models.CASCADE)
-    topup = models.ForeignKey(TopUp, null=True, related_name="flow_events", on_delete=models.CASCADE)
+    payment = models.ForeignKey(
+        Payment, null=True, related_name="flow_events", on_delete=models.CASCADE
+    )
+    topup = models.ForeignKey(
+        TopUp, null=True, related_name="flow_events", on_delete=models.CASCADE
+    )
     created = models.DateTimeField(default=timezone.now)
     source = models.CharField(max_length=16)
     target = models.CharField(max_length=16)

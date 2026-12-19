@@ -1,4 +1,5 @@
 """Append observations to the PSP's own ledger, independently of Django."""
+
 import json
 import logging
 import sqlite3
@@ -9,8 +10,25 @@ from infrastructure.messages import LogText
 from payments.flow_codes import FlowOutcome, Operation
 
 log = logging.getLogger(__name__)
-ALLOWED = {"amount", "currency", "provider", "provider_reference", "provider_status", "state", "posts", "debits",
-           "asset", "network", "units", "status", "confirmations", "transfer_id", "expires_at", "error", "scenario"}
+ALLOWED = {
+    "amount",
+    "currency",
+    "provider",
+    "provider_reference",
+    "provider_status",
+    "state",
+    "posts",
+    "debits",
+    "asset",
+    "network",
+    "units",
+    "status",
+    "confirmations",
+    "transfer_id",
+    "expires_at",
+    "error",
+    "scenario",
+}
 
 
 def initialize(db):
@@ -23,26 +41,44 @@ def initialize(db):
     """)
 
 
-def record(ledger, operation, identifier, action, outcome=FlowOutcome.OK, *, payload=None, **data):
+def record(
+    ledger,
+    operation,
+    identifier,
+    action,
+    outcome=FlowOutcome.OK,
+    *,
+    payload=None,
+    **data
+):
     try:
         if payload:
             data.update({key: payload[key] for key in ALLOWED if key in payload})
         timestamp = datetime.now(UTC).isoformat()
         with closing(sqlite3.connect(ledger, timeout=0.1)) as db, db:
-            db.execute("""INSERT INTO flow_events(operation,identifier,created,action,outcome,data)
+            db.execute(
+                """INSERT INTO flow_events(operation,identifier,created,action,outcome,data)
                           VALUES (?,?,?,?,?,?)""",
-                       (operation, identifier, timestamp, action, outcome, json.dumps(data)))
+                (operation, identifier, timestamp, action, outcome, json.dumps(data)),
+            )
     except (sqlite3.Error, ValueError, TypeError):
         log.warning(LogText.PSP_FLOW_UNAVAILABLE)
 
 
 def read(db, operation, identifier, cursor):
-    events = db.execute("""SELECT id,created,action,outcome,data FROM flow_events
+    events = db.execute(
+        """SELECT id,created,action,outcome,data FROM flow_events
                            WHERE operation=? AND identifier=? AND id>? ORDER BY id LIMIT 250""",
-                        (operation, identifier, cursor))
+        (operation, identifier, cursor),
+    )
     result = [{**dict(row), "data": json.loads(row["data"])} for row in events]
     callbacks = []
     if operation == Operation.PAYMENTS:
-        callbacks = [dict(row) for row in db.execute(
-            "SELECT event_id,remaining,due FROM callbacks WHERE payment_id=? AND remaining>0", (identifier,))]
+        callbacks = [
+            dict(row)
+            for row in db.execute(
+                "SELECT event_id,remaining,due FROM callbacks WHERE payment_id=? AND remaining>0",
+                (identifier,),
+            )
+        ]
     return {"events": result, "callbacks": callbacks}

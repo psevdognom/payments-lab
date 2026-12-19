@@ -11,8 +11,12 @@ from .tasks import audit_client
 
 def psp_record(payment_id):
     try:
-        response = requests.get(f"{settings.PSP_URL}/charges/{payment_id}", timeout=(1, 1.5),
-                                headers={"X-Lab-Diagnostics": "1"}, allow_redirects=False)
+        response = requests.get(
+            f"{settings.PSP_URL}/charges/{payment_id}",
+            timeout=(1, 1.5),
+            headers={"X-Lab-Diagnostics": "1"},
+            allow_redirects=False,
+        )
         if response.status_code == HTTPStatus.NOT_FOUND:
             return DiagnosticStatus.MISSING, None
         if response.status_code != HTTPStatus.OK:
@@ -29,11 +33,23 @@ def psp_record(payment_id):
 def audit_records(payment_id):
     try:
         with timeout(2):
-            documents = audit_client().payments.audit.find(
-                {"payment_id": str(payment_id)}, {"state": 1, "reason": 1, "created": 1},
-            ).sort("_id")
-            rows = [{"entry_id": doc["_id"], "state": doc.get("state"), "reason": doc.get("reason"),
-                     "created": doc.get("created")} for doc in documents]
+            documents = (
+                audit_client()
+                .payments.audit.find(
+                    {"payment_id": str(payment_id)},
+                    {"state": 1, "reason": 1, "created": 1},
+                )
+                .sort("_id")
+            )
+            rows = [
+                {
+                    "entry_id": doc["_id"],
+                    "state": doc.get("state"),
+                    "reason": doc.get("reason"),
+                    "created": doc.get("created"),
+                }
+                for doc in documents
+            ]
         return (DiagnosticStatus.AVAILABLE if rows else DiagnosticStatus.MISSING), rows
     except PyMongoError:
         return DiagnosticStatus.UNAVAILABLE, []

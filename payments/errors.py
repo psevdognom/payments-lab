@@ -1,4 +1,5 @@
 """Error codes are part of the API. Message templates can be edited independently."""
+
 from enum import StrEnum
 
 
@@ -24,7 +25,9 @@ class Errors:
     KEY_CONFLICT = "Этот ключ уже использован с другими параметрами"
     FINAL_STATE_CONFLICT = "Противоречащий финальный статус"
     INVALID_TRANSITION = "Недопустимый переход платежа из {previous} в {state}"
-    RECONCILIATION_UNAVAILABLE = "Сверка доступна при неизвестном исходе или ручном разборе"
+    RECONCILIATION_UNAVAILABLE = (
+        "Сверка доступна при неизвестном исходе или ручном разборе"
+    )
     PSP_DETAILS_MISMATCH = "Расхождение реквизитов PSP"
     EVENT_MISMATCH = "Расхождение содержимого события"
     PROVIDER_MISMATCH = "provider response mismatch"
@@ -38,7 +41,9 @@ class Errors:
     POSITIVE_AMOUNT = "Сумма должна быть больше нуля"
     INVALID_CRYPTO_PAIR = "Выберите допустимую пару актива и сети для Crypto"
     MISSING_CRYPTO_PAIR = "Для нового криптопополнения укажите актив и сеть"
-    CRYPTO_SCENARIO = "Для криптопополнения используется сценарий перевода из тестового кошелька"
+    CRYPTO_SCENARIO = (
+        "Для криптопополнения используется сценарий перевода из тестового кошелька"
+    )
     INVOICE_PENDING = "Криптосчёт ещё недоступен"
     TRANSFER = {
         ErrorCode.INVOICE_MISSING: "{provider} · счёт не найден",

@@ -1,4 +1,5 @@
 """Labels and history text shown by the application."""
+
 from .provider_codes import Outcome
 from .statuses import BrokerFault, Scenario, TopUpStepKind
 
@@ -42,7 +43,9 @@ class TopUpText:
     CREDITED = "Сумма зачислена на доступный баланс"
     BROKER_SUBMIT = "отправка в {provider}"
     BROKER_VERIFY = "сверка с {provider}"
-    BROKER_WAIT = "Имитация недоступности брокера · {stage} · повтор через {seconds} секунд"
+    BROKER_WAIT = (
+        "Имитация недоступности брокера · {stage} · повтор через {seconds} секунд"
+    )
     BROKER_RETRY = "RabbitMQ подтвердил публикацию задания"
 
 
@@ -86,14 +89,36 @@ class ProviderText:
 
 
 TOPUP_CASES = (
-    (Scenario.SUCCESS, BrokerFault.NONE, Scenario.SUCCESS.label, "После подтверждения и сверки сумма поступает на баланс."),
-    (Scenario.DECLINE, BrokerFault.NONE, "Отказ", "Оплата отклонена. Баланс остаётся прежним."),
-    (Scenario.TIMEOUT, BrokerFault.NONE, "Таймаут после оплаты",
-     "Ответ на POST теряется. Воркер проверяет поступление отдельным GET."),
+    (
+        Scenario.SUCCESS,
+        BrokerFault.NONE,
+        Scenario.SUCCESS.label,
+        "После подтверждения и сверки сумма поступает на баланс.",
+    ),
+    (
+        Scenario.DECLINE,
+        BrokerFault.NONE,
+        "Отказ",
+        "Оплата отклонена. Баланс остаётся прежним.",
+    ),
+    (
+        Scenario.TIMEOUT,
+        BrokerFault.NONE,
+        "Таймаут после оплаты",
+        "Ответ на POST теряется. Воркер проверяет поступление отдельным GET.",
+    ),
 )
 TOPUP_BROKER_CASES = (
-    (Scenario.SUCCESS, BrokerFault.SUBMIT, BrokerFault.SUBMIT.label,
-     "Заявка остаётся в очереди. Через шесть секунд relay сможет отправить задание на оплату."),
-    (Scenario.SUCCESS, BrokerFault.VERIFY, BrokerFault.VERIFY.label,
-     "Оплата принята. Через шесть секунд relay сможет отправить задание на сверку и зачисление."),
+    (
+        Scenario.SUCCESS,
+        BrokerFault.SUBMIT,
+        BrokerFault.SUBMIT.label,
+        "Заявка остаётся в очереди. Через шесть секунд relay сможет отправить задание на оплату.",
+    ),
+    (
+        Scenario.SUCCESS,
+        BrokerFault.VERIFY,
+        BrokerFault.VERIFY.label,
+        "Оплата принята. Через шесть секунд relay сможет отправить задание на сверку и зачисление.",
+    ),
 )

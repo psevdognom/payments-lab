@@ -20,7 +20,15 @@ from mock_psp import crypto_invoices, server
 from payments import balances, crypto, crypto_gateway, gateway, topups
 from payments.flow_codes import Action
 from payments.management.commands.relay import publish_one
-from payments.models import AccountBalance, CryptoInvoice, Job, Role, TopUp, TopUpState, TopUpStep
+from payments.models import (
+    AccountBalance,
+    CryptoInvoice,
+    Job,
+    Role,
+    TopUp,
+    TopUpState,
+    TopUpStep,
+)
 from payments.provider_codes import InvoiceStatus, Outcome, Provider
 from payments.statuses import BrokerFault, Scenario
 from payments.tasks import consume
@@ -46,17 +54,28 @@ class TopUpAPI(PaymentFixtures):
         self.assertEqual(created.data["state"], TopUpState.PENDING)
         self.assertEqual(created.data["provider"], "mock")
         again = self.post()
-        self.assertEqual((again.status_code, again.data["id"]), (200, created.data["id"]))
+        self.assertEqual(
+            (again.status_code, again.data["id"]), (200, created.data["id"])
+        )
         self.assertEqual(self.api.get(URL).data, [created.data])
         detail_url = f"{URL}{created.data['id']}/"
         detail = self.api.get(detail_url)
         self.assertEqual(detail.data["key"], "deposit-1")
-        self.assertEqual([step["kind"] for step in detail.data["history"]], ["accepted"])
-        for field, value in (("amount", 500), ("currency", "EUR"), ("scenario", "decline")):
+        self.assertEqual(
+            [step["kind"] for step in detail.data["history"]], ["accepted"]
+        )
+        for field, value in (
+            ("amount", 500),
+            ("currency", "EUR"),
+            ("scenario", "decline"),
+        ):
             original = self.details
             self.details = {**original, field: value}
             conflict = self.post()
-            self.assertEqual((conflict.status_code, conflict.data["code"]), (409, "idempotency_conflict"))
+            self.assertEqual(
+                (conflict.status_code, conflict.data["code"]),
+                (409, "idempotency_conflict"),
+            )
             self.details = original
         self.details["broker_fault"] = "verify"
         self.assertEqual(self.post().status_code, 409)
@@ -84,15 +103,26 @@ class TopUpAPI(PaymentFixtures):
 
         self.details["provider"] = "paypal"
         conflict = self.post()
-        self.assertEqual((conflict.status_code, conflict.data["code"]), (409, "idempotency_conflict"))
+        self.assertEqual(
+            (conflict.status_code, conflict.data["code"]), (409, "idempotency_conflict")
+        )
         self.assertEqual(TopUp.objects.get(pk=topup_id).provider, "wise")
         self.assertEqual(Job.objects.filter(topup_id=topup_id).count(), 1)
 
     def test_crypto_pair_is_required_and_part_of_idempotency(self):
         self.details["provider"] = "crypto"
-        for fields in ({}, {"crypto_asset": "USDT"}, {"crypto_asset": "BTC", "crypto_network": "ethereum"},
-                       {"crypto_asset": "SOL", "crypto_network": "tron"}):
-            self.details = {"amount": 100, "currency": "RUB", "provider": "crypto", **fields}
+        for fields in (
+            {},
+            {"crypto_asset": "USDT"},
+            {"crypto_asset": "BTC", "crypto_network": "ethereum"},
+            {"crypto_asset": "SOL", "crypto_network": "tron"},
+        ):
+            self.details = {
+                "amount": 100,
+                "currency": "RUB",
+                "provider": "crypto",
+                **fields,
+            }
             self.assertEqual(self.post().status_code, 400)
         self.assertFalse(TopUp.objects.exists())
         self.assertFalse(Job.objects.exists())
@@ -117,7 +147,12 @@ class TopUpAPI(PaymentFixtures):
     def test_requires_buyer_session_and_csrf(self):
         csrf_client = APIClient(enforce_csrf_checks=True)
         csrf_client.force_login(self.buyer.user)
-        self.assertEqual(csrf_client.post(URL, self.details, format="json", HTTP_IDEMPOTENCY_KEY="one").status_code, 403)
+        self.assertEqual(
+            csrf_client.post(
+                URL, self.details, format="json", HTTP_IDEMPOTENCY_KEY="one"
+            ).status_code,
+            403,
+        )
 
         archive = account("archive", Role.ARCHIVE)
         staff = get_user_model().objects.create_user(username="staff", is_staff=True)
@@ -135,7 +170,9 @@ class TopUpAPI(PaymentFixtures):
         self.assertRedirects(self.api.get("/topups/"), "/login/?next=/topups/")
 
     def test_admin_trainer_lists_only_active_buyers(self):
-        admin = get_user_model().objects.create_superuser(username="operator", password="test")
+        admin = get_user_model().objects.create_superuser(
+            username="operator", password="test"
+        )
         inactive = account("inactive", Role.BUYER)
         inactive.user.is_active = False
         inactive.user.save(update_fields=["is_active"])
@@ -148,7 +185,9 @@ class TopUpAPI(PaymentFixtures):
         self.assertEqual([item["id"] for item in lab.data["buyers"]], [self.buyer.pk])
 
     def test_admin_topups_require_and_use_selected_buyer(self):
-        admin = get_user_model().objects.create_superuser(username="operator", password="test")
+        admin = get_user_model().objects.create_superuser(
+            username="operator", password="test"
+        )
         other = account("other", Role.BUYER)
         inactive = account("inactive", Role.BUYER)
         inactive.user.is_active = False
@@ -164,16 +203,25 @@ class TopUpAPI(PaymentFixtures):
                 self.details = {"amount": 100, "currency": "RUB", **selection}
                 self.assertEqual(self.post().status_code, 400)
                 self.assertEqual(self.api.get(URL, selection).status_code, 400)
-                self.assertEqual(self.api.get(initial_detail, selection).status_code, 400)
+                self.assertEqual(
+                    self.api.get(initial_detail, selection).status_code, 400
+                )
 
-        self.details = {"amount": 100, "currency": "RUB", "buyer_id": other.pk, "broker_fault": "verify",
-                        "provider": "skrill"}
+        self.details = {
+            "amount": 100,
+            "currency": "RUB",
+            "buyer_id": other.pk,
+            "broker_fault": "verify",
+            "provider": "skrill",
+        }
         created = self.post(key="admin-topup")
         self.assertEqual(created.status_code, 201)
         topup_id = created.data["id"]
         self.assertEqual(TopUp.objects.get(pk=topup_id).buyer, other)
         self.assertEqual(self.api.get(URL, {"buyer_id": other.pk}).data, [created.data])
-        self.assertEqual(self.api.get(initial_detail, {"buyer_id": other.pk}).status_code, 404)
+        self.assertEqual(
+            self.api.get(initial_detail, {"buyer_id": other.pk}).status_code, 404
+        )
         selected_detail = self.api.get(f"{URL}{topup_id}/", {"buyer_id": other.pk})
         self.assertEqual(selected_detail.data["key"], "admin-topup")
         self.assertEqual(selected_detail.data["provider"], "skrill")
@@ -185,14 +233,21 @@ class TopUpAPI(PaymentFixtures):
         self.details.update(amount=100, buyer_id=self.buyer.pk)
         replayed = self.post(key="admin-topup")
         self.assertEqual((replayed.status_code, replayed.data["id"]), (200, topup_id))
-        self.assertEqual(self.api.get(initial_detail, {"buyer_id": self.buyer.pk}).status_code, 404)
+        self.assertEqual(
+            self.api.get(initial_detail, {"buyer_id": self.buyer.pk}).status_code, 404
+        )
         self.assertEqual(TopUp.objects.count(), 2)
 
     def test_invalid_input_creates_no_operation(self):
         self.assertEqual(self.post("").status_code, 400)
         self.assertEqual(self.post("key with spaces").status_code, 400)
-        for field, value in (("amount", 0), ("amount", 10**12 + 1), ("currency", "ZZZ"), ("scenario", "duplicate"),
-                             ("provider", "unsupported")):
+        for field, value in (
+            ("amount", 0),
+            ("amount", 10**12 + 1),
+            ("currency", "ZZZ"),
+            ("scenario", "duplicate"),
+            ("provider", "unsupported"),
+        ):
             original = self.details
             self.details = {**original, field: value}
             self.assertEqual(self.post().status_code, 400)
@@ -206,25 +261,47 @@ class TopUpAPI(PaymentFixtures):
         page = self.api.get("/api/topup-options/").data
         lab = self.api.get("/api/topup-options/", {"lab": "1"}).data
         self.assertEqual({item["fault"] for item in page["cases"]}, {"none"})
-        self.assertEqual({item["fault"] for item in lab["cases"]}, {"none", "submit", "verify"})
+        self.assertEqual(
+            {item["fault"] for item in lab["cases"]}, {"none", "submit", "verify"}
+        )
         for data in (page, lab):
-            self.assertEqual(set(data["providers"]), {"mock", "skrill", "wise", "paypal", "crypto"})
+            self.assertEqual(
+                set(data["providers"]), {"mock", "skrill", "wise", "paypal", "crypto"}
+            )
         self.api.force_login(self.merchant.user)
         self.assertEqual(self.api.get("/api/topup-options/").status_code, 403)
 
     def test_detail_of_legacy_topup_includes_current_status(self):
         old = TopUp.objects.create(
-            buyer=self.buyer, key="old", amount=100, currency="RUB", scenario="success",
-            state=TopUpState.SUCCEEDED, reason="Подтверждено",
+            buyer=self.buyer,
+            key="old",
+            amount=100,
+            currency="RUB",
+            scenario="success",
+            state=TopUpState.SUCCEEDED,
+            reason="Подтверждено",
         )
         detail = self.api.get(f"{URL}{old.pk}/")
-        self.assertEqual((detail.data["state"], detail.data["reason"]), (TopUpState.SUCCEEDED, "Подтверждено"))
+        self.assertEqual(
+            (detail.data["state"], detail.data["reason"]),
+            (TopUpState.SUCCEEDED, "Подтверждено"),
+        )
         self.assertEqual(detail.data["history"], [])
         self.assertEqual(detail.data["broker_fault"], "none")
 
-    def test_existing_history_uses_the_operation_provider_without_rewriting_the_log(self):
-        old = TopUp.objects.create(buyer=self.buyer, key="old", amount=100, currency="RUB", scenario="success",
-                                   provider="paypal", state=TopUpState.CHECKING, reason="Таймаут отправки в PSP")
+    def test_existing_history_uses_the_operation_provider_without_rewriting_the_log(
+        self,
+    ):
+        old = TopUp.objects.create(
+            buyer=self.buyer,
+            key="old",
+            amount=100,
+            currency="RUB",
+            scenario="success",
+            provider="paypal",
+            state=TopUpState.CHECKING,
+            reason="Таймаут отправки в PSP",
+        )
         step = old.steps.create(kind="submit", reason="Запрос к Mock PSP")
         url = f"{URL}{old.pk}/"
         detail = self.api.get(url)
@@ -255,9 +332,13 @@ class TopUpWorker(PaymentFixtures):
     def setUpClass(cls):
         super().setUpClass()
         directory = cls.enterClassContext(tempfile.TemporaryDirectory())
-        cls.enterClassContext(patch.object(server, "LEDGER", str(Path(directory) / "ledger.sqlite3")))
+        cls.enterClassContext(
+            patch.object(server, "LEDGER", str(Path(directory) / "ledger.sqlite3"))
+        )
         server.initialize()
-        httpd = cls.enterClassContext(ThreadingHTTPServer(("127.0.0.1", 0), server.Handler))
+        httpd = cls.enterClassContext(
+            ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        )
         thread = Thread(target=httpd.serve_forever, daemon=True)
         thread.start()
         cls.addClassCleanup(thread.join, 5)
@@ -268,7 +349,9 @@ class TopUpWorker(PaymentFixtures):
         self.enterContext(self.settings(PSP_URL=self.psp_url))
 
     def create(self, scenario="success", key="topup", currency="RUB", provider="mock"):
-        return topups.create_topup(key, 100, currency, scenario, buyer=self.buyer, provider=provider)[0]
+        return topups.create_topup(
+            key, 100, currency, scenario, buyer=self.buyer, provider=provider
+        )[0]
 
     def test_success_decline_and_lost_response_through_http(self):
         self.check_scenarios("mock")
@@ -282,15 +365,42 @@ class TopUpWorker(PaymentFixtures):
         api = APIClient()
         api.force_login(self.buyer.user)
         for provider, name, initial, final, routes in (
-            ("paypal", "PayPal", "CREATED", "COMPLETED",
-             ["/paypal/v2/checkout/orders", "/paypal/v2/checkout/orders/{id}"]),
-            ("wise", "Wise", "incoming_payment_waiting", "outgoing_payment_sent",
-             ["/wise/v3/profiles/1/quotes", "/wise/v1/transfers", "/wise/v1/transfers/{id}"]),
-            ("skrill", "Skrill", "0", "2", ["/skrill/checkout", "/skrill/app/query.pl"]),
+            (
+                "paypal",
+                "PayPal",
+                "CREATED",
+                "COMPLETED",
+                ["/paypal/v2/checkout/orders", "/paypal/v2/checkout/orders/{id}"],
+            ),
+            (
+                "wise",
+                "Wise",
+                "incoming_payment_waiting",
+                "outgoing_payment_sent",
+                [
+                    "/wise/v3/profiles/1/quotes",
+                    "/wise/v1/transfers",
+                    "/wise/v1/transfers/{id}",
+                ],
+            ),
+            (
+                "skrill",
+                "Skrill",
+                "0",
+                "2",
+                ["/skrill/checkout", "/skrill/app/query.pl"],
+            ),
         ):
             with self.subTest(provider=provider):
                 with self.captureOnCommitCallbacks(execute=True):
-                    topup, _ = topups.create_topup(provider, 12501, "USD", "success", buyer=self.buyer, provider=provider)
+                    topup, _ = topups.create_topup(
+                        provider,
+                        12501,
+                        "USD",
+                        "success",
+                        buyer=self.buyer,
+                        provider=provider,
+                    )
                     consume.run(topup.job.pk)
                 topup.refresh_from_db()
                 self.assertEqual(topup.provider_status, initial)
@@ -301,7 +411,9 @@ class TopUpWorker(PaymentFixtures):
                 url = f"{URL}{topup.pk}/"
                 detail, report = api.get(url), api.get(url + "flow/")
                 for data in (detail.data, report.data["operation"]):
-                    self.assertEqual((data["provider_name"], data["provider_status"]), (name, final))
+                    self.assertEqual(
+                        (data["provider_name"], data["provider_status"]), (name, final)
+                    )
                     self.assertTrue(data["provider_reference"])
                     if reference:
                         self.assertEqual(data["provider_reference"], reference)
@@ -309,8 +421,22 @@ class TopUpWorker(PaymentFixtures):
                 self.assertNotContains(report, "Mock PSP")
                 self.assertNotContains(report, "merchant@example.invalid")
                 events = report.data["events"]
-                self.assertEqual([e["data"]["route"] for e in events if e["action"] == Action.PSP_REQUEST], routes)
-                self.assertIn(final, [e["data"].get("provider_status") for e in events if e["action"] == Action.LEDGER_READ])
+                self.assertEqual(
+                    [
+                        e["data"]["route"]
+                        for e in events
+                        if e["action"] == Action.PSP_REQUEST
+                    ],
+                    routes,
+                )
+                self.assertIn(
+                    final,
+                    [
+                        e["data"].get("provider_status")
+                        for e in events
+                        if e["action"] == Action.LEDGER_READ
+                    ],
+                )
 
     def test_unsettled_or_inconsistent_provider_receipts_never_credit(self):
         for provider in ("paypal", "wise", "skrill"):
@@ -323,23 +449,39 @@ class TopUpWorker(PaymentFixtures):
                     url = f"/paypal/v2/checkout/orders/{topup.provider_reference}"
                     receipt = requests.get(self.psp_url + url, timeout=2).json()
                     capture = receipt["purchase_units"][0]["payments"]["captures"][0]
-                    changes = [(capture, "status", "PENDING"), (capture, "final_capture", False),
-                               (capture["amount"], "value", "1.01"), (receipt, "id", "X" * 17)]
+                    changes = [
+                        (capture, "status", "PENDING"),
+                        (capture, "final_capture", False),
+                        (capture["amount"], "value", "1.01"),
+                        (receipt, "id", "X" * 17),
+                    ]
                 elif provider == Provider.WISE:
                     url = f"/wise/v1/transfers/{topup.provider_reference}"
-                    receipt = requests.get(self.psp_url + url, timeout=2).json(parse_float=Decimal)
-                    changes = [(receipt, "status", "processing"), (receipt, "targetValue", True),
-                               (receipt, "targetCurrency", "EUR"), (receipt, "customerTransactionId", str(uuid.uuid4()))]
+                    receipt = requests.get(self.psp_url + url, timeout=2).json(
+                        parse_float=Decimal
+                    )
+                    changes = [
+                        (receipt, "status", "processing"),
+                        (receipt, "targetValue", True),
+                        (receipt, "targetCurrency", "EUR"),
+                        (receipt, "customerTransactionId", str(uuid.uuid4())),
+                    ]
                 else:
                     url = f"/skrill/app/query.pl?action=status_trn&trn_id={topup.pk}"
                     receipt = requests.get(self.psp_url + url, timeout=2).json()
-                    changes = [(receipt, "status", 0), (receipt, "status", 99),
-                               (receipt, "mb_amount", "2.00"), (receipt, "transaction_id", str(uuid.uuid4()))]
+                    changes = [
+                        (receipt, "status", 0),
+                        (receipt, "status", 99),
+                        (receipt, "mb_amount", "2.00"),
+                        (receipt, "transaction_id", str(uuid.uuid4())),
+                    ]
                 for section, key, value in changes:
                     response = Mock(status_code=200)
                     response.json.return_value = receipt
                     Job.objects.filter(topup=topup).update(due=timezone.now())
-                    with patch.dict(section, {key: value}), patch("payments.topup_providers.requests.get", return_value=response):
+                    with patch.dict(section, {key: value}), patch(
+                        "payments.topup_providers.requests.get", return_value=response
+                    ):
                         consume.run(topup.job.pk)
                     topup.refresh_from_db()
                     self.assertEqual(topup.state, TopUpState.CHECKING)
@@ -348,7 +490,9 @@ class TopUpWorker(PaymentFixtures):
                 consume.run(topup.job.pk)
                 self.assertEqual(amounts(self.buyer), (before[0] + 100, 0))
 
-    def test_named_checkout_replay_preserves_the_provider_reference_and_conflicts_on_amount(self):
+    def test_named_checkout_replay_preserves_the_provider_reference_and_conflicts_on_amount(
+        self,
+    ):
         for provider in ("wise", "paypal", "skrill"):
             with self.subTest(provider=provider):
                 topup = self.create(key=provider, provider=provider)
@@ -367,10 +511,17 @@ class TopUpWorker(PaymentFixtures):
 
     def test_pending_legacy_crypto_topup_uses_original_provider(self):
         topup = TopUp.objects.create(
-            buyer=self.buyer, key="old-crypto", amount=100, currency="RUB", scenario="success", provider="crypto",
+            buyer=self.buyer,
+            key="old-crypto",
+            amount=100,
+            currency="RUB",
+            scenario="success",
+            provider="crypto",
         )
         job = Job.objects.create(kind="submit", topup=topup)
-        result, created = topups.create_topup("old-crypto", 100, "RUB", "success", buyer=self.buyer, provider="crypto")
+        result, created = topups.create_topup(
+            "old-crypto", 100, "RUB", "success", buyer=self.buyer, provider="crypto"
+        )
         self.assertEqual(result.pk, topup.pk)
         self.assertFalse(created)
         consume.run(job.pk)
@@ -386,7 +537,9 @@ class TopUpWorker(PaymentFixtures):
             ("timeout", "RUB", TopUpState.SUCCEEDED),
         ):
             with self.subTest(scenario=scenario):
-                topup = self.create(scenario, f"{provider}-{scenario}", currency, provider)
+                topup = self.create(
+                    scenario, f"{provider}-{scenario}", currency, provider
+                )
                 before = amounts(self.buyer, currency)
                 consume.run(topup.job.pk)
                 topup.refresh_from_db()
@@ -394,8 +547,12 @@ class TopUpWorker(PaymentFixtures):
                 self.assertEqual(amounts(self.buyer, currency), before)
                 if scenario == Scenario.TIMEOUT:
                     self.assertIn("Таймаут", topup.reason)
-                psp_record = requests.get(f"{self.psp_url}/topups/{topup.pk}", timeout=2).json()
-                self.assertEqual((psp_record["state"], psp_record["posts"]), (expected, 1))
+                psp_record = requests.get(
+                    f"{self.psp_url}/topups/{topup.pk}", timeout=2
+                ).json()
+                self.assertEqual(
+                    (psp_record["state"], psp_record["posts"]), (expected, 1)
+                )
                 self.assertEqual(psp_record["provider"], provider)
 
                 consume.run(topup.job.pk)
@@ -403,8 +560,12 @@ class TopUpWorker(PaymentFixtures):
                 topup.refresh_from_db()
                 self.assertEqual(topup.state, expected)
                 self.assertTrue(Job.objects.get(topup=topup).done)
-                expected_available = before[0] + (100 if expected == TopUpState.SUCCEEDED else 0)
-                self.assertEqual(amounts(self.buyer, currency), (expected_available, before[1]))
+                expected_available = before[0] + (
+                    100 if expected == TopUpState.SUCCEEDED else 0
+                )
+                self.assertEqual(
+                    amounts(self.buyer, currency), (expected_available, before[1])
+                )
                 history = list(topup.steps.order_by("pk").values_list("kind", "reason"))
                 kinds = ["accepted", "submit", "verify"]
                 if expected == TopUpState.SUCCEEDED:
@@ -417,7 +578,9 @@ class TopUpWorker(PaymentFixtures):
         topup = self.create()
         job_id = topup.job.pk
         consume.run(job_id)
-        with patch("payments.topups.TopUpStep.objects.create", side_effect=RuntimeError), self.assertRaises(RuntimeError):
+        with patch(
+            "payments.topups.TopUpStep.objects.create", side_effect=RuntimeError
+        ), self.assertRaises(RuntimeError):
             consume.run(job_id)
         topup.refresh_from_db()
         self.assertEqual(topup.state, TopUpState.CHECKING)
@@ -431,7 +594,9 @@ class TopUpWorker(PaymentFixtures):
     def test_simulated_broker_failure_only_delays_target_stage(self):
         for stage in (BrokerFault.SUBMIT, BrokerFault.VERIFY):
             with self.subTest(stage=stage):
-                topup, _ = topups.create_topup(stage, 100, "RUB", "success", buyer=self.buyer, broker_fault=stage)
+                topup, _ = topups.create_topup(
+                    stage, 100, "RUB", "success", buyer=self.buyer, broker_fault=stage
+                )
                 job = topup.job
                 balance = amounts(self.buyer)
                 publish = Mock()
@@ -446,9 +611,14 @@ class TopUpWorker(PaymentFixtures):
                 publish.assert_not_called()
                 self.assertFalse(publish_one(publish))
                 consume.run(job.pk)
-                self.assertEqual(server.lookup_topup(str(topup.pk))[0], 200 if stage == BrokerFault.VERIFY else 404)
+                self.assertEqual(
+                    server.lookup_topup(str(topup.pk))[0],
+                    200 if stage == BrokerFault.VERIFY else 404,
+                )
                 self.assertEqual(amounts(self.buyer), balance)
-                self.assertEqual(topup.steps.filter(kind=TopUpStep.Kind.BROKER_WAIT).count(), 1)
+                self.assertEqual(
+                    topup.steps.filter(kind=TopUpStep.Kind.BROKER_WAIT).count(), 1
+                )
 
                 other = self.create(key=f"other-{stage}", currency="USD")
                 for _ in range(2):
@@ -461,7 +631,9 @@ class TopUpWorker(PaymentFixtures):
                 Job.objects.filter(pk=job.pk).update(publish_after=timezone.now())
                 with self.assertRaises(OSError):
                     publish_one(Mock(side_effect=OSError))
-                self.assertFalse(topup.steps.filter(kind=TopUpStep.Kind.BROKER_RETRY).exists())
+                self.assertFalse(
+                    topup.steps.filter(kind=TopUpStep.Kind.BROKER_RETRY).exists()
+                )
                 self.assertTrue(publish_one(Mock()))
                 consume.run(job.pk)
                 if stage == BrokerFault.SUBMIT:
@@ -469,17 +641,29 @@ class TopUpWorker(PaymentFixtures):
                     consume.run(job.pk)
                 consume.run(job.pk)
                 self.assertEqual(amounts(self.buyer), (balance[0] + 100, balance[1]))
-                self.assertEqual(topup.steps.filter(kind=TopUpStep.Kind.BROKER_RETRY).count(), 1)
-                self.assertEqual(topup.steps.filter(kind=TopUpStep.Kind.CREDIT).count(), 1)
+                self.assertEqual(
+                    topup.steps.filter(kind=TopUpStep.Kind.BROKER_RETRY).count(), 1
+                )
+                self.assertEqual(
+                    topup.steps.filter(kind=TopUpStep.Kind.CREDIT).count(), 1
+                )
 
     def test_outbox_recovers_after_provider_accepts_and_worker_stops(self):
         topup = self.create()
         publish = Mock()
         self.assertTrue(publish_one(publish))
-        self.assertEqual(publish.call_args.kwargs, {
-            "job_id": topup.job.pk, "topup_id": str(topup.pk), "job_kind": "submit", "queue_name": "payments",
-        })
-        with patch("payments.topups.finish", side_effect=RuntimeError), self.assertRaises(RuntimeError):
+        self.assertEqual(
+            publish.call_args.kwargs,
+            {
+                "job_id": topup.job.pk,
+                "topup_id": str(topup.pk),
+                "job_kind": "submit",
+                "queue_name": "payments",
+            },
+        )
+        with patch(
+            "payments.topups.finish", side_effect=RuntimeError
+        ), self.assertRaises(RuntimeError):
             consume.run(topup.job.pk)
         self.assertEqual(server.lookup_topup(str(topup.pk))[1]["posts"], 1)
         self.assertEqual(amounts(self.buyer), (25000, 0))
@@ -503,20 +687,34 @@ class TopUpWorker(PaymentFixtures):
         self.assertEqual(requests.get(url, timeout=2).status_code, 404)
 
         headers = {"Idempotency-Key": topup_id}
-        self.assertEqual(requests.post(url, json=details, headers=headers, timeout=2).status_code, 200)
-        changed = requests.post(url, json={**details, "amount": 200}, headers=headers, timeout=2)
+        self.assertEqual(
+            requests.post(url, json=details, headers=headers, timeout=2).status_code,
+            200,
+        )
+        changed = requests.post(
+            url, json={**details, "amount": 200}, headers=headers, timeout=2
+        )
         self.assertEqual(changed.status_code, 409)
         for provider, expected in (("wise", 409), ("unsupported", 400)):
-            response = requests.post(url, json={**details, "provider": provider}, headers=headers, timeout=2)
+            response = requests.post(
+                url, json={**details, "provider": provider}, headers=headers, timeout=2
+            )
             self.assertEqual(response.status_code, expected)
         record = requests.get(url, timeout=2).json()
-        self.assertEqual((record["amount"], record["posts"], record["provider"]), (100, 1, "mock"))
+        self.assertEqual(
+            (record["amount"], record["posts"], record["provider"]), (100, 1, "mock")
+        )
 
     def test_named_provider_requires_matching_confirmation(self):
         topup = self.create(provider="wise")
         job_id = topup.job.pk
         consume.run(job_id)
-        confirmation = {"topup_id": str(topup.pk), "amount": 100, "currency": "RUB", "state": "succeeded"}
+        confirmation = {
+            "topup_id": str(topup.pk),
+            "amount": 100,
+            "currency": "RUB",
+            "state": "succeeded",
+        }
         for provider_fields in ({}, {"provider": "paypal"}):
             response = Mock(status_code=200)
             response.json.return_value = {**confirmation, **provider_fields}
@@ -539,7 +737,10 @@ class TopUpWorker(PaymentFixtures):
         consume.run(job_id)
         response = Mock(status_code=200)
         response.json.return_value = {
-            "topup_id": str(topup.pk), "amount": 100, "currency": "RUB", "state": "succeeded",
+            "topup_id": str(topup.pk),
+            "amount": 100,
+            "currency": "RUB",
+            "state": "succeeded",
         }
         with patch("payments.gateway.requests.get", return_value=response):
             consume.run(job_id)
@@ -550,20 +751,32 @@ class TopUpWorker(PaymentFixtures):
     def test_missing_retry_then_unavailable_and_mismatched_confirmation(self):
         topup = self.create()
         job_id = topup.job.pk
-        with patch("payments.gateway.requests.post", side_effect=requests.ConnectionError):
+        with patch(
+            "payments.gateway.requests.post", side_effect=requests.ConnectionError
+        ):
             consume.run(job_id)
         consume.run(job_id)
         self.assertEqual(Job.objects.get(pk=job_id).kind, "submit")
 
         Job.objects.filter(pk=job_id).update(due=timezone.now())
         consume.run(job_id)
-        with patch("payments.gateway.requests.get", side_effect=requests.ConnectionError):
+        with patch(
+            "payments.gateway.requests.get", side_effect=requests.ConnectionError
+        ):
             consume.run(job_id)
         invalid_confirmations = (
-            {"topup_id": str(uuid.uuid4())}, {"amount": 1}, {"currency": "USD"}, {"state": "pending"},
+            {"topup_id": str(uuid.uuid4())},
+            {"amount": 1},
+            {"currency": "USD"},
+            {"state": "pending"},
         )
         for invalid in invalid_confirmations:
-            data = {"topup_id": str(topup.pk), "amount": 100, "currency": "RUB", "state": "succeeded"}
+            data = {
+                "topup_id": str(topup.pk),
+                "amount": 100,
+                "currency": "RUB",
+                "state": "succeeded",
+            }
             response = Mock(status_code=200)
             response.json.return_value = {**data, **invalid}
             Job.objects.filter(pk=job_id).update(due=timezone.now())
@@ -585,27 +798,42 @@ class TopUpWorker(PaymentFixtures):
         topup.refresh_from_db()
         self.assertEqual(topup.state, TopUpState.CHECKING)
         self.assertEqual(amounts(self.buyer), (balances.MAX_BALANCE, 0))
-        AccountBalance.objects.filter(profile=self.buyer, currency="RUB").update(available=1000)
+        AccountBalance.objects.filter(profile=self.buyer, currency="RUB").update(
+            available=1000
+        )
         Job.objects.filter(topup=topup).update(due=timezone.now())
         consume.run(topup.job.pk)
         self.assertEqual(amounts(self.buyer), (1100, 0))
 
-    def start_crypto(self, asset="USDT", network="ethereum", *, currency="USD", amount=12500):
+    def start_crypto(
+        self, asset="USDT", network="ethereum", *, currency="USD", amount=12500
+    ):
         api = APIClient()
         api.force_login(self.buyer.user)
-        payload = {"amount": amount, "currency": currency, "provider": "crypto",
-                   "crypto_asset": asset, "crypto_network": network}
-        created = api.post(URL, payload, format="json", HTTP_IDEMPOTENCY_KEY=f"{asset}-{network}")
+        payload = {
+            "amount": amount,
+            "currency": currency,
+            "provider": "crypto",
+            "crypto_asset": asset,
+            "crypto_network": network,
+        }
+        created = api.post(
+            URL, payload, format="json", HTTP_IDEMPOTENCY_KEY=f"{asset}-{network}"
+        )
         self.assertEqual(created.status_code, 201)
         topup = TopUp.objects.get(pk=created.data["id"])
         return api, topup, f"{URL}{topup.pk}/"
 
     def test_crypto_wallet_and_confirmations_for_all_pairs(self):
         for asset, network, quote in (
-            ("USDT", "ethereum", "125"), ("USDT", "tron", "125"),
-            ("BTC", "bitcoin", "0.00125"), ("ETH", "ethereum", "0.05"),
+            ("USDT", "ethereum", "125"),
+            ("USDT", "tron", "125"),
+            ("BTC", "bitcoin", "0.00125"),
+            ("ETH", "ethereum", "0.05"),
         ):
-            with self.subTest(asset=asset, network=network), patch.object(crypto_invoices, "now") as clock:
+            with self.subTest(asset=asset, network=network), patch.object(
+                crypto_invoices, "now"
+            ) as clock:
                 clock.return_value = 1_800_000_000
                 api, topup, detail_url = self.start_crypto(asset, network)
                 balance = amounts(self.buyer, "USD")
@@ -615,55 +843,104 @@ class TopUpWorker(PaymentFixtures):
                 consume.run(job_id)
                 consume.run(job_id)
                 invoice = api.get(detail_url).data["crypto_invoice"]
-                self.assertEqual((invoice["status"], invoice["amount"]), ("awaiting_transfer", quote))
+                self.assertEqual(
+                    (invoice["status"], invoice["amount"]), ("awaiting_transfer", quote)
+                )
                 self.assertEqual(amounts(self.buyer, "USD"), balance)
 
-                payload = {field: invoice[field] for field in ("asset", "network", "amount", "destination")}
+                payload = {
+                    field: invoice[field]
+                    for field in ("asset", "network", "amount", "destination")
+                }
                 sent = api.post(send_url, payload, format="json")
                 self.assertEqual(sent.status_code, 201)
                 duplicate = api.post(send_url, payload, format="json")
-                self.assertEqual((duplicate.status_code, duplicate.data), (200, sent.data))
+                self.assertEqual(
+                    (duplicate.status_code, duplicate.data), (200, sent.data)
+                )
                 Job.objects.filter(pk=job_id).update(due=timezone.now())
                 consume.run(job_id)
                 invoice = api.get(detail_url).data["crypto_invoice"]
-                self.assertEqual((invoice["status"], invoice["confirmations"], invoice["transfer_id"]),
-                                 ("confirming", 0, sent.data["transfer_id"]))
+                self.assertEqual(
+                    (
+                        invoice["status"],
+                        invoice["confirmations"],
+                        invoice["transfer_id"],
+                    ),
+                    ("confirming", 0, sent.data["transfer_id"]),
+                )
                 self.assertEqual(amounts(self.buyer, "USD"), balance)
 
-                clock.return_value += crypto.CONFIRMATION_SECONDS * invoice["required_confirmations"]
+                clock.return_value += (
+                    crypto.CONFIRMATION_SECONDS * invoice["required_confirmations"]
+                )
                 Job.objects.filter(pk=job_id).update(due=timezone.now())
                 consume.run(job_id)
                 consume.run(job_id)
                 detail = api.get(detail_url).data
-                self.assertEqual((detail["state"], detail["crypto_invoice"]["status"]), ("succeeded", "confirmed"))
+                self.assertEqual(
+                    (detail["state"], detail["crypto_invoice"]["status"]),
+                    ("succeeded", "confirmed"),
+                )
                 self.assertEqual(detail["provider_name"], crypto.ASSET_LABELS[asset])
                 self.assertEqual(detail["provider_status"], "confirmed")
                 self.assertRegex(detail["provider_reference"], "^[0-9a-f]{32}$")
                 self.assertNotIn("Mock PSP", str(detail))
                 report = api.get(detail_url + "flow/").data
-                self.assertEqual(report["operation"]["provider_name"], crypto.ASSET_LABELS[asset])
+                self.assertEqual(
+                    report["operation"]["provider_name"], crypto.ASSET_LABELS[asset]
+                )
                 self.assertEqual(report["operation"]["crypto_network"], network)
                 self.assertNotIn("Mock PSP", str(report))
-                self.assertEqual(amounts(self.buyer, "USD"), (balance[0] + 12500, balance[1]))
-                self.assertEqual([step["kind"] for step in detail["history"]],
-                                 ["accepted", "submit", "invoice_ready", "transfer_seen", "crypto_confirmed", "credit"])
+                self.assertEqual(
+                    amounts(self.buyer, "USD"), (balance[0] + 12500, balance[1])
+                )
+                self.assertEqual(
+                    [step["kind"] for step in detail["history"]],
+                    [
+                        "accepted",
+                        "submit",
+                        "invoice_ready",
+                        "transfer_seen",
+                        "crypto_confirmed",
+                        "credit",
+                    ],
+                )
 
     def test_crypto_routes_enforce_asset_network_and_idempotency_key(self):
         api, topup, detail_url = self.start_crypto("USDT", "tron")
         with self.captureOnCommitCallbacks(execute=True):
             consume.run(topup.job.pk)
         report = api.get(detail_url + "flow/").data
-        route = next(e["data"]["route"] for e in report["events"] if e["action"] == Action.PSP_REQUEST)
+        route = next(
+            e["data"]["route"]
+            for e in report["events"]
+            if e["action"] == Action.PSP_REQUEST
+        )
         self.assertEqual(route, "/crypto/v1/usdt/tron/invoices")
         url = f"{self.psp_url}{route}/{topup.pk}"
         invoice = requests.get(url, timeout=2).json()
-        transfer = {field: invoice[field] for field in ("asset", "network", "destination", "units")}
-        self.assertEqual(requests.post(url + "/transfers", json=transfer, timeout=2).status_code, 400)
+        transfer = {
+            field: invoice[field]
+            for field in ("asset", "network", "destination", "units")
+        }
+        self.assertEqual(
+            requests.post(url + "/transfers", json=transfer, timeout=2).status_code, 400
+        )
         other = url.replace("usdt/tron", "usdt/ethereum")
         self.assertEqual(requests.get(other, timeout=2).status_code, 404)
-        self.assertEqual(requests.post(other + "/transfers", json=transfer, timeout=2,
-                                       headers={"Idempotency-Key": str(topup.pk)}).status_code, 404)
-        self.assertEqual(requests.get(url, timeout=2).json()["status"], "awaiting_transfer")
+        self.assertEqual(
+            requests.post(
+                other + "/transfers",
+                json=transfer,
+                timeout=2,
+                headers={"Idempotency-Key": str(topup.pk)},
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            requests.get(url, timeout=2).json()["status"], "awaiting_transfer"
+        )
 
     def test_mismatched_and_expired_transfers_leave_the_balance_intact(self):
         with patch.object(crypto_invoices, "now") as clock:
@@ -671,27 +948,52 @@ class TopUpWorker(PaymentFixtures):
             api, topup, detail_url = self.start_crypto()
             consume.run(topup.job.pk)
             invoice = api.get(detail_url).data["crypto_invoice"]
-            payload = {field: invoice[field] for field in ("asset", "network", "amount", "destination")}
+            payload = {
+                field: invoice[field]
+                for field in ("asset", "network", "amount", "destination")
+            }
             send_url = detail_url + "simulate-transfer/"
 
             csrf_client = APIClient(enforce_csrf_checks=True)
             csrf_client.force_login(self.buyer.user)
-            self.assertEqual(csrf_client.post(send_url, payload, format="json").status_code, 403)
+            self.assertEqual(
+                csrf_client.post(send_url, payload, format="json").status_code, 403
+            )
             other_api = APIClient()
             other_api.force_login(account("crypto-other", Role.BUYER).user)
-            self.assertEqual(other_api.post(send_url, payload, format="json").status_code, 404)
-            for fields in ({"network": "tron"}, {"amount": "124.99"}, {"amount": "125.01"},
-                           {"asset": "ETH"}, {"destination": "lab-wrong-destination"}):
+            self.assertEqual(
+                other_api.post(send_url, payload, format="json").status_code, 404
+            )
+            for fields in (
+                {"network": "tron"},
+                {"amount": "124.99"},
+                {"amount": "125.01"},
+                {"asset": "ETH"},
+                {"destination": "lab-wrong-destination"},
+            ):
                 response = api.post(send_url, {**payload, **fields}, format="json")
-                self.assertEqual((response.status_code, response.data["code"]), (409, "transfer_mismatch"))
-            self.assertEqual(api.post(send_url, {**payload, "amount": "125.0000001"}, format="json").status_code, 400)
+                self.assertEqual(
+                    (response.status_code, response.data["code"]),
+                    (409, "transfer_mismatch"),
+                )
+            self.assertEqual(
+                api.post(
+                    send_url, {**payload, "amount": "125.0000001"}, format="json"
+                ).status_code,
+                400,
+            )
 
             clock.return_value += crypto.INVOICE_SECONDS
             response = api.post(send_url, payload, format="json")
-            self.assertEqual((response.status_code, response.data["code"]), (409, "invoice_expired"))
+            self.assertEqual(
+                (response.status_code, response.data["code"]), (409, "invoice_expired")
+            )
             consume.run(topup.job.pk)
             detail = api.get(detail_url).data
-            self.assertEqual((detail["state"], detail["crypto_invoice"]["status"]), ("expired", "expired"))
+            self.assertEqual(
+                (detail["state"], detail["crypto_invoice"]["status"]),
+                ("expired", "expired"),
+            )
             self.assertTrue(Job.objects.get(topup=topup).done)
             self.assertEqual(detail["history"][-1]["kind"], "crypto_expired")
             self.assertEqual(amounts(self.buyer, "USD"), (25000, 0))
@@ -699,7 +1001,9 @@ class TopUpWorker(PaymentFixtures):
     def test_lost_invoice_response_and_transfer_confirmation_after_expiry(self):
         with patch.object(crypto_invoices, "now") as clock:
             clock.return_value = 1_800_000_000
-            api, topup, detail_url = self.start_crypto("BTC", "bitcoin", currency="RUB", amount=1)
+            api, topup, detail_url = self.start_crypto(
+                "BTC", "bitcoin", currency="RUB", amount=1
+            )
             job_id = topup.job.pk
             http_request = requests.request
 
@@ -707,19 +1011,43 @@ class TopUpWorker(PaymentFixtures):
                 self.assertEqual(http_request(*args, **kwargs).status_code, 201)
                 raise requests.Timeout
 
-            with patch("payments.crypto_gateway.requests.request", side_effect=lose_response):
+            with patch(
+                "payments.crypto_gateway.requests.request", side_effect=lose_response
+            ):
                 consume.run(job_id)
-            self.assertEqual(api.get(detail_url).data["crypto_invoice"]["status"], "creating")
+            self.assertEqual(
+                api.get(detail_url).data["crypto_invoice"]["status"], "creating"
+            )
             consume.run(job_id)
             invoice = api.get(detail_url).data["crypto_invoice"]
-            self.assertEqual((invoice["status"], invoice["amount"]), ("awaiting_transfer", "0.00000001"))
+            self.assertEqual(
+                (invoice["status"], invoice["amount"]),
+                ("awaiting_transfer", "0.00000001"),
+            )
 
             clock.return_value += crypto.INVOICE_SECONDS - 1
-            payload = {field: invoice[field] for field in ("asset", "network", "amount", "destination")}
-            with patch("payments.crypto_gateway.requests.request", side_effect=lose_response):
-                self.assertEqual(api.post(detail_url + "simulate-transfer/", payload, format="json").status_code, 503)
-            clock.return_value += crypto.CONFIRMATION_SECONDS * invoice["required_confirmations"]
-            self.assertEqual(api.post(detail_url + "simulate-transfer/", payload, format="json").status_code, 200)
+            payload = {
+                field: invoice[field]
+                for field in ("asset", "network", "amount", "destination")
+            }
+            with patch(
+                "payments.crypto_gateway.requests.request", side_effect=lose_response
+            ):
+                self.assertEqual(
+                    api.post(
+                        detail_url + "simulate-transfer/", payload, format="json"
+                    ).status_code,
+                    503,
+                )
+            clock.return_value += (
+                crypto.CONFIRMATION_SECONDS * invoice["required_confirmations"]
+            )
+            self.assertEqual(
+                api.post(
+                    detail_url + "simulate-transfer/", payload, format="json"
+                ).status_code,
+                200,
+            )
             Job.objects.filter(pk=job_id).update(due=timezone.now())
             consume.run(job_id)
             self.assertEqual(api.get(detail_url).data["state"], "succeeded")
@@ -736,22 +1064,35 @@ class ProviderMigrationTests(TransactionTestCase):
         old_apps = executor.loader.project_state(previous).apps
         buyer = account("legacy-topup-buyer", Role.BUYER)
         old_topup = old_apps.get_model("payments", "TopUp").objects.create(
-            buyer_id=buyer.pk, key="legacy", amount=100, currency="RUB", scenario="success", state="checking",
+            buyer_id=buyer.pk,
+            key="legacy",
+            amount=100,
+            currency="RUB",
+            scenario="success",
+            state="checking",
         )
-        old_job = old_apps.get_model("payments", "Job").objects.create(topup_id=old_topup.pk, kind="verify")
+        old_job = old_apps.get_model("payments", "Job").objects.create(
+            topup_id=old_topup.pk, kind="verify"
+        )
 
         MigrationExecutor(connection).migrate(latest)
 
-        topup, created = topups.create_topup("legacy", 100, "RUB", "success", buyer=buyer)
+        topup, created = topups.create_topup(
+            "legacy", 100, "RUB", "success", buyer=buyer
+        )
         self.assertFalse(created)
-        self.assertEqual((topup.pk, topup.provider, topup.state), (old_topup.pk, "mock", "checking"))
+        self.assertEqual(
+            (topup.pk, topup.provider, topup.state), (old_topup.pk, "mock", "checking")
+        )
         self.assertEqual(topup.job.pk, old_job.pk)
 
 
 class ProviderLedgerTests(SimpleTestCase):
     def test_legacy_ledger_keeps_existing_topups_and_replays(self):
         topup_id = str(uuid.uuid4())
-        with tempfile.TemporaryDirectory() as directory, patch.object(server, "LEDGER", str(Path(directory) / "ledger")):
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            server, "LEDGER", str(Path(directory) / "ledger")
+        ):
             with closing(server.connect()) as ledger, ledger:
                 ledger.execute("""
                     CREATE TABLE topups (
@@ -759,14 +1100,24 @@ class ProviderLedgerTests(SimpleTestCase):
                         scenario TEXT NOT NULL, state TEXT NOT NULL, posts INTEGER NOT NULL DEFAULT 1
                     )
                 """)
-                ledger.execute("INSERT INTO topups VALUES (?, 100, 'RUB', 'success', 'succeeded', 2)", (topup_id,))
+                ledger.execute(
+                    "INSERT INTO topups VALUES (?, 100, 'RUB', 'success', 'succeeded', 2)",
+                    (topup_id,),
+                )
 
             server.initialize()
             server.initialize()
             status, record = server.lookup_topup(topup_id)
-            self.assertEqual((status, record["state"], record["posts"], record["provider"]), (200, "succeeded", 2, "mock"))
-            status, record, _ = server.submit_topup(topup_id, {"amount": 100, "currency": "RUB", "scenario": "success"})
-            self.assertEqual((status, record["posts"], record["provider"]), (200, 3, "mock"))
+            self.assertEqual(
+                (status, record["state"], record["posts"], record["provider"]),
+                (200, "succeeded", 2, "mock"),
+            )
+            status, record, _ = server.submit_topup(
+                topup_id, {"amount": 100, "currency": "RUB", "scenario": "success"}
+            )
+            self.assertEqual(
+                (status, record["posts"], record["provider"]), (200, 3, "mock")
+            )
 
 
 class ConcurrentTopUp(TransactionTestCase):
@@ -787,29 +1138,56 @@ class ConcurrentTopUp(TransactionTestCase):
 
     def test_concurrent_create_and_confirmation_are_applied_once(self):
         buyer = account("concurrent", Role.BUYER)
-        results = self.concurrently(lambda: topups.create_topup("same", 100, "RUB", "success", buyer=buyer))
+        results = self.concurrently(
+            lambda: topups.create_topup("same", 100, "RUB", "success", buyer=buyer)
+        )
         self.assertEqual({created for _, created in results}, {False, True})
         self.assertEqual(len({topup.pk for topup, _ in results}), 1)
         job = Job.objects.get()
-        topups.finish(job.pk, job.generation, gateway.Result(Outcome.SUBMITTED, "Отправлено"))
+        topups.finish(
+            job.pk, job.generation, gateway.Result(Outcome.SUBMITTED, "Отправлено")
+        )
         job.refresh_from_db()
-        self.concurrently(lambda: topups.finish(job.pk, job.generation, gateway.Result(Outcome.SUCCEEDED, "Получено")))
+        self.concurrently(
+            lambda: topups.finish(
+                job.pk, job.generation, gateway.Result(Outcome.SUCCEEDED, "Получено")
+            )
+        )
         self.assertEqual(amounts(buyer), (100, 0))
         self.assertEqual(TopUp.objects.get().state, TopUpState.SUCCEEDED)
 
     def test_concurrent_crypto_confirmation_credits_once(self):
         buyer = account("crypto-concurrent", Role.BUYER)
         topup, _ = topups.create_topup(
-            "crypto", 100, "RUB", "success", buyer=buyer, provider="crypto", crypto_asset="BTC", crypto_network="bitcoin",
+            "crypto",
+            100,
+            "RUB",
+            "success",
+            buyer=buyer,
+            provider="crypto",
+            crypto_asset="BTC",
+            crypto_network="bitcoin",
         )
         job = topup.job
         expiry = 1_800_000_000 + crypto.INVOICE_SECONDS
-        awaiting = crypto_gateway.InvoiceSnapshot(expiry, "", 0, InvoiceStatus.AWAITING_TRANSFER)
-        topups.finish(job.pk, job.generation, crypto_gateway.CryptoResult(Outcome.SUBMITTED, "Счёт", snapshot=awaiting))
+        awaiting = crypto_gateway.InvoiceSnapshot(
+            expiry, "", 0, InvoiceStatus.AWAITING_TRANSFER
+        )
+        topups.finish(
+            job.pk,
+            job.generation,
+            crypto_gateway.CryptoResult(Outcome.SUBMITTED, "Счёт", snapshot=awaiting),
+        )
         job.refresh_from_db()
-        confirmed = crypto_gateway.InvoiceSnapshot(expiry, "lab-tx-" + "1" * 32, 2, InvoiceStatus.CONFIRMED)
-        result = crypto_gateway.CryptoResult(Outcome.SUCCEEDED, "Получено", snapshot=confirmed)
+        confirmed = crypto_gateway.InvoiceSnapshot(
+            expiry, "lab-tx-" + "1" * 32, 2, InvoiceStatus.CONFIRMED
+        )
+        result = crypto_gateway.CryptoResult(
+            Outcome.SUCCEEDED, "Получено", snapshot=confirmed
+        )
         self.concurrently(lambda: topups.finish(job.pk, job.generation, result))
         self.assertEqual(amounts(buyer), (100, 0))
         self.assertEqual(topup.steps.filter(kind=TopUpStep.Kind.CREDIT).count(), 1)
-        self.assertEqual(topup.steps.filter(kind=TopUpStep.Kind.CRYPTO_CONFIRMED).count(), 1)
+        self.assertEqual(
+            topup.steps.filter(kind=TopUpStep.Kind.CRYPTO_CONFIRMED).count(), 1
+        )
