@@ -1,5 +1,6 @@
 import requests
 from django.conf import settings
+from http import HTTPStatus
 from pymongo import timeout
 from pymongo.errors import PyMongoError
 
@@ -11,9 +12,9 @@ def psp_record(payment_id):
     try:
         response = requests.get(f"{settings.PSP_URL}/charges/{payment_id}", timeout=(1, 1.5),
                                 headers={"X-Lab-Diagnostics": "1"}, allow_redirects=False)
-        if response.status_code == 404:
+        if response.status_code == HTTPStatus.NOT_FOUND:
             return DiagnosticStatus.MISSING, None
-        if response.status_code != 200:
+        if response.status_code != HTTPStatus.OK:
             return DiagnosticStatus.UNAVAILABLE, None
         data = response.json()
         if data["payment_id"] != str(payment_id):

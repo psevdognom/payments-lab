@@ -1,7 +1,10 @@
 from django.db import transaction
+from http import HTTPStatus
 
 from . import flow
+from .flow_codes import Action, FlowOutcome, Node
 from .models import Job, WalletActivity
+from .statuses import JobKind
 
 
 @transaction.atomic
@@ -17,9 +20,9 @@ def record(topup, actor_id, kind, *, dialog_id=None, http_status=None, outcome="
         )
         if not created:
             return
-    flow.record(topup, "client", "web", "wallet", "error" if http_status and http_status >= 400 else "ok",
+    flow.record(topup, Node.CLIENT, Node.WEB, Action.WALLET, FlowOutcome.ERROR if http_status and http_status >= HTTPStatus.BAD_REQUEST else FlowOutcome.OK,
                 kind=kind, wallet_activity_id=activity.pk, status_code=http_status, result=outcome,
                 transfer_id=transfer_id)
-    job = Job.objects.create(wallet_activity=activity, kind="audit")
-    flow.record(topup, "web", "postgres", "scheduled", "wait", job_id=job.pk, kind=job.kind,
-                queue="audit", due=job.due.isoformat(), wallet_activity_id=activity.pk)
+    job = Job.objects.create(wallet_activity=activity, kind=JobKind.AUDIT)
+    flow.record(topup, Node.WEB, Node.POSTGRES, Action.SCHEDULED, FlowOutcome.WAIT, job_id=job.pk, kind=job.kind,
+                queue=job.queue, due=job.due.isoformat(), wallet_activity_id=activity.pk)

@@ -3,6 +3,7 @@ import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from decimal import Decimal
+from http import HTTPStatus
 
 import requests
 from django.conf import settings
@@ -71,7 +72,7 @@ def request(topup, action, route, *, headers=None, **kwargs):
         gateway._log_request(started, error=error, outcome=outcome, **fields)
         raise
     gateway._log_request(started, status_code=response.status_code, **fields)
-    if response.status_code not in ((200, 201) if post else (200,)):
+    if response.status_code not in ((HTTPStatus.OK, HTTPStatus.CREATED) if post else (HTTPStatus.OK,)):
         raise requests.HTTPError(response=response)
     return response
 
@@ -117,7 +118,7 @@ class CheckoutProvider(TopUpProvider):
             return gateway.Result(Outcome.UNKNOWN, ProviderText.TIMEOUT.format(provider=name))
         except requests.HTTPError as error:
             code = error.response.status_code
-            if not submit and code == 404 and not topup.provider_reference:
+            if not submit and code == HTTPStatus.NOT_FOUND and not topup.provider_reference:
                 return gateway.Result(Outcome.MISSING, ProviderText.MISSING.format(provider=name))
             return gateway.Result(Outcome.UNKNOWN, ProviderText.HTTP.format(provider=name, code=code))
         except requests.RequestException:

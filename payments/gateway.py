@@ -1,13 +1,16 @@
 import logging
 from dataclasses import dataclass, field
+from http import HTTPStatus
 from time import monotonic
 
 import requests
 from django.conf import settings
 
+from infrastructure.messages import Events
 from infrastructure.observability import log_event
 
 from . import flow
+from .flow_codes import Action, FlowOutcome, Node
 from .messages import ProviderText
 from .provider_codes import DEFAULT_TOPUP_PROVIDER, Outcome, ProviderAction
 from .statuses import JobKind
@@ -16,20 +19,20 @@ log = logging.getLogger(__name__)
 
 
 def _start_request(fields, method, route, **payload):
-    source = "web" if fields["action"] == ProviderAction.TRANSFER else "worker"
-    flow.record(fields, source, "psp", "psp_request", "active", method=method, route=route,
+    source = Node.WEB if fields["action"] == ProviderAction.TRANSFER else Node.WORKER
+    flow.record(fields, source, Node.PSP, Action.PSP_REQUEST, FlowOutcome.ACTIVE, method=method, route=route,
                 kind=fields["action"], **payload)
     return monotonic()
 
 
 def _log_request(started, *, status_code=None, error=None, **fields):
-    level = logging.WARNING if error or status_code == 429 or (status_code and status_code >= 500) else logging.INFO
-    target = "web" if fields["action"] == ProviderAction.TRANSFER else "worker"
-    flow.record(fields, "psp", target, "psp_result", "error" if error or status_code >= 400 else "ok",
+    level = logging.WARNING if error or status_code == HTTPStatus.TOO_MANY_REQUESTS or (status_code and status_code >= HTTPStatus.INTERNAL_SERVER_ERROR) else logging.INFO
+    target = Node.WEB if fields["action"] == ProviderAction.TRANSFER else Node.WORKER
+    flow.record(fields, Node.PSP, target, Action.PSP_RESULT, FlowOutcome.ERROR if error or status_code >= HTTPStatus.BAD_REQUEST else FlowOutcome.OK,
                 status_code=status_code, duration_ms=round((monotonic() - started) * 1000),
                 provider=fields.get("provider"), provider_reference=fields.get("provider_reference"),
                 kind=fields["action"], result=fields.get("outcome"), error_type=type(error).__name__ if error else None)
-    log_event(log, level, "psp_request", "PSP request completed", status_code=status_code,
+    log_event(log, level, *Events.PSP_REQUEST, status_code=status_code,
               error_type=type(error).__name__ if error else None,
               duration_ms=round((monotonic() - started) * 1000), **fields)
 
@@ -56,21 +59,21 @@ def contact(payment, action):
         else:
             response = requests.get(endpoint, timeout=(1, 1.5))
         _log_request(started, status_code=response.status_code, **fields)
-        if response.status_code == 404 and action != JobKind.CHARGE:
+        if response.status_code == HTTPStatus.NOT_FOUND and action != JobKind.CHARGE:
             return Result(Outcome.MISSING, ProviderText.CHARGE_MISSING)
-        if response.status_code == 429:
+        if response.status_code == HTTPStatus.TOO_MANY_REQUESTS:
             header = response.headers.get("Retry-After", "")
             delay = int(header) if header.isascii() and header.isdigit() and len(header) < 8 else 5
             return Result(Outcome.LIMITED, ProviderText.PSP_STATUS.format(code=response.status_code), max(1, delay))
-        if response.status_code >= 500:
+        if response.status_code >= HTTPStatus.INTERNAL_SERVER_ERROR:
             return Result(Outcome.UNKNOWN, ProviderText.PSP_STATUS.format(code=response.status_code))
-        if response.status_code in (200, 402):
+        if response.status_code in (HTTPStatus.OK, HTTPStatus.PAYMENT_REQUIRED):
             data = response.json()
             if (data.get("payment_id") == str(payment.pk) and data.get("amount") == payment.amount
                     and data.get("currency") == payment.currency
                     and data.get("state") in (Outcome.SUCCEEDED, Outcome.DECLINED)):
                 return Result(Outcome(data["state"]), ProviderText.PSP_HTTP.format(code=response.status_code))
-        log_event(log, logging.WARNING, "psp_unexpected_response", "Unexpected payment response from PSP",
+        log_event(log, logging.WARNING, *Events.PAYMENT_RESPONSE_UNEXPECTED,
                   status_code=response.status_code, **fields)
         return Result(Outcome.UNKNOWN, ProviderText.UNEXPECTED)
     except requests.Timeout as error:
@@ -112,9 +115,9 @@ def verify_topup(topup, *, provider):
     try:
         response = requests.get(endpoint, timeout=(1, 1.5), allow_redirects=False)
         _log_request(started, status_code=response.status_code, **fields)
-        if response.status_code == 404:
+        if response.status_code == HTTPStatus.NOT_FOUND:
             return Result(Outcome.MISSING, ProviderText.TOPUP_MISSING)
-        if response.status_code != 200:
+        if response.status_code != HTTPStatus.OK:
             return Result(Outcome.UNKNOWN, ProviderText.VERIFY.format(code=response.status_code))
         data = response.json()
     except requests.Timeout as error:
@@ -132,7 +135,7 @@ def verify_topup(topup, *, provider):
         or data.get("provider", DEFAULT_TOPUP_PROVIDER) != provider
         or data.get("state") not in (Outcome.SUCCEEDED, Outcome.DECLINED)
     ):
-        log_event(log, logging.WARNING, "psp_unexpected_response", "Unexpected top-up response from PSP", **fields)
+        log_event(log, logging.WARNING, *Events.TOPUP_RESPONSE_UNEXPECTED, **fields)
         return Result(Outcome.UNKNOWN, ProviderText.PSP_MISMATCH)
     reason = ProviderText.CONFIRMED if data["state"] == Outcome.SUCCEEDED else ProviderText.DECLINED
     return Result(Outcome(data["state"]), reason)

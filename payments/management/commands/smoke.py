@@ -2,6 +2,7 @@ import os
 import time
 import uuid
 from getpass import getpass
+from http import HTTPStatus
 
 import requests
 from django.conf import settings
@@ -53,7 +54,7 @@ class Command(BaseCommand):
             replay = session.post(url, json=data, headers=headers, timeout=5)
             conflict = session.post(url, json={**data, "amount": 100}, headers=headers, timeout=5)
             payment_id = first.json()["id"]
-            if (first.status_code, replay.status_code, replay.json()["id"], conflict.status_code) != (201, 200, payment_id, 409):
+            if (first.status_code, replay.status_code, replay.json()["id"], conflict.status_code) != (HTTPStatus.CREATED, HTTPStatus.OK, payment_id, HTTPStatus.CONFLICT):
                 raise CommandError(CommandErrors.IDEMPOTENCY)
             payments[scenario] = payment_id
         end = time.monotonic() + 90

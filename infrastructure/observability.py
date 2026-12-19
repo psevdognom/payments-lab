@@ -11,6 +11,8 @@ from traceback import extract_tb
 import sentry_sdk
 from sentry_sdk.integrations.logging import LoggingIntegration
 
+from infrastructure.messages import InfrastructureErrors, LogText
+
 
 request_id = ContextVar("request_id", default=None)
 LEVELS = {name: getattr(logging, name) for name in ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")}
@@ -25,7 +27,7 @@ FIELDS = (
 def level_from_env(name):
     value = os.getenv(name, "INFO").strip().upper()
     if value not in LEVELS:
-        raise ValueError(f"{name} must be one of {', '.join(LEVELS)}")
+        raise ValueError(InfrastructureErrors.INVALID_LOG_LEVEL.format(name=name, levels=", ".join(LEVELS)))
     return LEVELS[value]
 
 
@@ -61,7 +63,7 @@ class JsonFormatter(logging.Formatter):
             "service": {"name": self.service},
             "log": {"level": record.levelname.lower(), "logger": record.name},
             "event": {"action": event or "runtime_log"},
-            "message": record.getMessage() if event else f"{record.name} reported {record.levelname}",
+            "message": record.getMessage() if event else LogText.RUNTIME.format(logger=record.name, level=record.levelname),
             **fields,
         }, ensure_ascii=False)
 
@@ -109,7 +111,7 @@ def _scrub_event(event, _hint):
         span.pop("description", None)
         span.pop("data", None)
     if event.get("transaction_info", {}).get("source") in ("url", "unknown"):
-        event["transaction"] = "HTTP request"
+        event["transaction"] = LogText.HTTP_REQUEST
     return event
 
 

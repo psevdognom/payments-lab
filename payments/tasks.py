@@ -6,10 +6,13 @@ from celery import shared_task
 from django.conf import settings
 from pymongo import MongoClient
 
+from infrastructure.messages import Events
 from infrastructure.observability import log_event
 
 from . import flow, topups
+from .flow_codes import Action, FlowOutcome, Node
 from .models import Job
+from .statuses import JobKind
 from .services import execute
 
 log = logging.getLogger(__name__)
@@ -34,37 +37,37 @@ def consume(job_id):
             fields["payment_id"] = str(job.payment_id)
         elif job.wallet_activity_id is not None:
             fields.update(topup_id=str(job.wallet_activity.topup_id), wallet_activity_id=job.wallet_activity_id)
-        worker = "audit" if job.kind == "audit" else "worker"
+        worker = flow.worker_for(job)
         context = flow.worker_context.set(dict(job_id=job.pk, generation=job.generation, kind=job.kind,
                                                message_id=consume.request.id))
         try:
-            flow.record(fields, "rabbit", worker, "received", queue="audit" if worker == "audit" else "payments")
+            flow.record(fields, Node.RABBIT, worker, Action.RECEIVED, queue=job.queue)
             _consume(job, fields)
-            flow.record(fields, worker, worker, "job_finished", duration_ms=round((monotonic() - started) * 1000))
+            flow.record(fields, worker, worker, Action.JOB_FINISHED, duration_ms=round((monotonic() - started) * 1000))
         except Exception as error:
-            flow.record(fields, worker, "mongo" if worker == "audit" else worker, "job_failed", "error",
+            flow.record(fields, worker, Node.MONGO if worker == Node.AUDIT else worker, Action.JOB_FAILED, FlowOutcome.ERROR,
                         error_type=type(error).__name__, duration_ms=round((monotonic() - started) * 1000))
             raise
         finally:
             flow.worker_context.reset(context)
     except Exception:
-        log_event(log, logging.ERROR, "job_failed", "Outbox job failed", exc_info=True,
+        log_event(log, logging.ERROR, *Events.JOB_FAILED, exc_info=True,
                   duration_ms=round((monotonic() - started) * 1000), **fields)
         raise
 
 
 def _consume(job, fields):
     if job.done:
-        flow.record(fields, "audit" if job.kind == "audit" else "worker", "postgres", "skipped", "skip")
-        log_event(log, logging.DEBUG, "job_already_done", "Duplicate outbox delivery ignored", **fields)
+        flow.record(fields, flow.worker_for(job), Node.POSTGRES, Action.SKIPPED, FlowOutcome.SKIP)
+        log_event(log, logging.DEBUG, *Events.JOB_ALREADY_DONE, **fields)
         return
     if job.topup_id is not None:
         topups.execute(job)
         return
-    if job.kind != "audit":
+    if job.kind != JobKind.AUDIT:
         execute(job.pk)
         return
-    flow.record(fields, "audit", "mongo", "exporting", "active", entry_id=job.entry_id,
+    flow.record(fields, Node.AUDIT, Node.MONGO, Action.EXPORTING, FlowOutcome.ACTIVE, entry_id=job.entry_id,
                 wallet_activity_id=job.wallet_activity_id)
     if job.wallet_activity_id is not None:
         _export_wallet_activity(job, fields)
@@ -75,8 +78,8 @@ def _consume(job, fields):
         "reason": entry.reason, "created": entry.created,
     }}, upsert=True)
     Job.objects.filter(pk=job.pk).update(done=True)
-    flow.record(fields, "mongo", "audit", "exported", entry_id=entry.pk, state=entry.state, reason=entry.reason)
-    log_event(log, logging.INFO, "audit_exported", "Payment history exported to MongoDB", entry_id=entry.pk, **fields)
+    flow.record(fields, Node.MONGO, Node.AUDIT, Action.EXPORTED, entry_id=entry.pk, state=entry.state, reason=entry.reason)
+    log_event(log, logging.INFO, *Events.AUDIT_EXPORTED, entry_id=entry.pk, **fields)
 
 
 def _export_wallet_activity(job, fields):
@@ -95,5 +98,5 @@ def _export_wallet_activity(job, fields):
         {"_id": activity.pk}, {"$setOnInsert": document}, upsert=True,
     )
     Job.objects.filter(pk=job.pk).update(done=True)
-    flow.record(fields, "mongo", "audit", "exported", wallet_activity_id=activity.pk, kind=activity.kind)
-    log_event(log, logging.INFO, "wallet_activity_exported", "Wallet activity exported to MongoDB", **fields)
+    flow.record(fields, Node.MONGO, Node.AUDIT, Action.EXPORTED, wallet_activity_id=activity.pk, kind=activity.kind)
+    log_event(log, logging.INFO, *Events.WALLET_ACTIVITY_EXPORTED, **fields)

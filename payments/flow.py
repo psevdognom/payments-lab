@@ -5,7 +5,9 @@ from django.db import transaction
 from django.utils import timezone
 
 from infrastructure.observability import request_id
+from .flow_codes import Action, FlowOutcome, Idempotency, Node
 from .models import FlowEvent, Payment
+from .statuses import JobKind, State, TopUpState
 
 worker_context = ContextVar("flow_worker", default={})
 FIELDS = frozenset("""
@@ -18,12 +20,16 @@ FIELDS = frozenset("""
 """.split())
 
 
+def worker_for(job):
+    return Node.AUDIT if job.kind == JobKind.AUDIT else Node.WORKER
+
+
 def safe_data(fields):
     return {k: v for k, v in fields.items() if k in FIELDS and v is not None
             and isinstance(v, (int, str, bool, float))}
 
 
-def record(operation, source, target, action, outcome="ok", *, at=None, **fields):
+def record(operation, source, target, action, outcome=FlowOutcome.OK, *, at=None, **fields):
     """Snapshot mutable values now. A rollback drops the callback and a failed insert is isolated."""
     if isinstance(operation, dict):
         ref = {k: operation[k] for k in ("payment_id", "topup_id") if operation.get(k)}
@@ -44,26 +50,26 @@ def record(operation, source, target, action, outcome="ok", *, at=None, **fields
 def accepted(operation, created, *, submitted_at=None, **details):
     payment = isinstance(operation, Payment)
     if submitted_at:
-        record(operation, "client", "web", "request", at=submitted_at, method="POST",
+        record(operation, Node.CLIENT, Node.WEB, Action.REQUEST, at=submitted_at, method="POST",
                route="/api/payments/" if payment else "/api/topups/", **details)
-    record(operation, "web", "postgres", "unique" if created else "replayed",
+    record(operation, Node.WEB, Node.POSTGRES, Action.UNIQUE if created else Action.REPLAYED,
            scope="buyer + merchant + key" if payment else "buyer + key",
-           idempotency="new" if created else "existing")
+           idempotency=Idempotency.NEW if created else Idempotency.EXISTING)
     if created:
-        record(operation, "web", "postgres", "payment_created" if payment else "topup_created",
+        record(operation, Node.WEB, Node.POSTGRES, Action.PAYMENT_CREATED if payment else Action.TOPUP_CREATED,
                state=operation.state, buyer_id=operation.buyer_id, **details)
 
 
 def scheduled(job, source, *, recovery=False):
     ref = {"payment_id": job.payment_id, "topup_id": job.topup_id}
-    record(ref, source, "postgres", "recovery" if recovery else "scheduled", "wait",
+    record(ref, source, Node.POSTGRES, Action.RECOVERY if recovery else Action.SCHEDULED, FlowOutcome.WAIT,
            job_id=job.pk, entry_id=job.entry_id, kind=job.kind, generation=job.generation,
            due=job.due.isoformat(), publish_after=job.publish_after.isoformat(),
-           queue="audit" if job.kind == "audit" else "payments")
+           queue=job.queue)
 
 
 def transition(operation, source, entry, previous):
-    record(operation, source, "postgres", "transition",
-           "error" if entry.state in ("declined", "expired", "review") else "ok",
+    record(operation, source, Node.POSTGRES, Action.TRANSITION,
+           FlowOutcome.ERROR if entry.state in (State.DECLINED, TopUpState.EXPIRED, State.REVIEW) else FlowOutcome.OK,
            entry_id=entry.pk, from_state=previous, state=entry.state, reason=entry.reason,
            generation=operation.generation)

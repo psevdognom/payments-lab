@@ -1,9 +1,11 @@
 import logging
+from http import HTTPStatus
 
 from redis.exceptions import RedisError
 from rest_framework.exceptions import APIException
 from rest_framework.throttling import BaseThrottle
 
+from infrastructure.messages import Events
 from infrastructure.observability import log_event
 from infrastructure.rate_limit import RateLimitService
 
@@ -16,7 +18,7 @@ log = logging.getLogger(__name__)
 
 
 class RateLimiterUnavailable(APIException):
-    status_code = 503
+    status_code = HTTPStatus.SERVICE_UNAVAILABLE
     default_detail = Errors.RATE_LIMITER_UNAVAILABLE
 
 
@@ -39,7 +41,7 @@ class MerchantThrottle(BaseThrottle):
             )
         except RedisError as exc:
             request.limit_trace = {"result": LimitResult.UNAVAILABLE}
-            log_event(log, logging.WARNING, "rate_limiter_unavailable", "Redis rate limiter failed",
+            log_event(log, logging.WARNING, *Events.RATE_LIMITER_UNAVAILABLE,
                       error_type=type(exc).__name__)
             raise RateLimiterUnavailable() from exc
 
@@ -47,7 +49,7 @@ class MerchantThrottle(BaseThrottle):
                                "remaining": self.result.remaining, "limit": self.result.limit,
                                "retry_after": self.result.retry_after}
         if not self.result.allowed:
-            log_event(log, logging.WARNING, "rate_limit_exceeded", "Merchant payment list rate limit exceeded",
+            log_event(log, logging.WARNING, *Events.RATE_LIMIT_EXCEEDED,
                       delay_seconds=self.result.retry_after)
         return self.result.allowed
 

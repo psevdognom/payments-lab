@@ -158,6 +158,10 @@ class Job(models.Model):
     publish_after = models.DateTimeField(default=timezone.now)
     done = models.BooleanField(default=False)
 
+    @property
+    def queue(self):
+        return "audit" if self.kind == JobKind.AUDIT else "payments"
+
     class Meta:
         indexes = [models.Index(fields=["publish_after", "due"], condition=models.Q(done=False), name="jobs_ready")]
         constraints = [

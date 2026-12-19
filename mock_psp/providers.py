@@ -2,6 +2,7 @@
 import re
 import uuid
 from decimal import Decimal
+from http import HTTPStatus
 from urllib.parse import parse_qs
 
 from payments.errors import ErrorCode
@@ -63,8 +64,8 @@ def quote(db, topup_id, data):
     db.execute("INSERT OR IGNORE INTO wise_quotes VALUES (?,?,?,?)", (str(uuid.uuid4()), topup_id, amount, currency))
     row = db.execute("SELECT * FROM wise_quotes WHERE topup_id=?", (topup_id,)).fetchone()
     if (amount, currency) != (row["amount"], row["currency"]):
-        return 409, {"error": ErrorCode.QUOTE_CONFLICT}
-    return 200, {"id": row["id"], "sourceCurrency": currency, "targetCurrency": currency,
+        return HTTPStatus.CONFLICT, {"error": ErrorCode.QUOTE_CONFLICT}
+    return HTTPStatus.OK, {"id": row["id"], "sourceCurrency": currency, "targetCurrency": currency,
                  "targetAmount": amount / 100, "rate": 1}
 
 

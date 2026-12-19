@@ -6,6 +6,7 @@ import re
 import time
 from datetime import UTC, datetime
 from decimal import Decimal
+from http import HTTPStatus
 
 from django.conf import settings
 from django.contrib.postgres.expressions import ArraySubquery
@@ -30,10 +31,12 @@ from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from infrastructure.messages import Events
 from infrastructure.observability import log_event
 
 from . import balances, crypto, crypto_gateway, diagnostics, flow, flow_report, services, topups, wallet_activity
 from .errors import ErrorCode, Errors
+from .flow_codes import Action, FlowOutcome, Idempotency, Node
 from .forms import ProfileForm, StatisticsFilter
 from .messages import TOPUP_BROKER_CASES, TOPUP_CASES, PaymentText, TopUpText
 from .models import (
@@ -104,7 +107,7 @@ def recent_count(account, rows, trace):
         value = cache.get(key)
     except RedisError as error:
         trace["result"] = CacheResult.FALLBACK
-        log_event(log, logging.WARNING, "redis_unavailable", "Redis panel cache read failed",
+        log_event(log, logging.WARNING, *Events.REDIS_READ_FAILED,
                   action="panel_count_read", error_type=type(error).__name__)
         return rows.count()
     if value is not None:
@@ -117,7 +120,7 @@ def recent_count(account, rows, trace):
         cache.set(key, total, timeout=5)
     except RedisError as error:
         trace["result"] = CacheResult.WRITE_FAILED
-        log_event(log, logging.WARNING, "redis_unavailable", "Redis panel cache write failed",
+        log_event(log, logging.WARNING, *Events.REDIS_WRITE_FAILED,
                   action="panel_count_write", error_type=type(error).__name__)
     return total
 
@@ -126,7 +129,7 @@ def spa_shell():
     try:
         index = (settings.SPA_BUILD_DIR / "index.html").open("rb")
     except FileNotFoundError:
-        return JsonResponse({"detail": Errors.BUILD_FRONTEND}, status=503)
+        return JsonResponse({"detail": Errors.BUILD_FRONTEND}, status=HTTPStatus.SERVICE_UNAVAILABLE)
     return FileResponse(index, content_type="text/html; charset=utf-8")
 
 
@@ -143,7 +146,7 @@ class SPALoginView(LoginView):
         except ValueError:
             data = None
         if not isinstance(data, dict) or any(not isinstance(data.get(field), str) for field in ("username", "password")):
-            return JsonResponse({"detail": Errors.LOGIN_REQUIRED}, status=400)
+            return JsonResponse({"detail": Errors.LOGIN_REQUIRED}, status=HTTPStatus.BAD_REQUEST)
         form = self.get_form_class()(request, data=data)
         return self.form_valid(form) if form.is_valid() else self.form_invalid(form)
 
@@ -154,7 +157,7 @@ class SPALoginView(LoginView):
         return response
 
     def form_invalid(self, form):
-        return JsonResponse({"errors": form.errors}, status=400)
+        return JsonResponse({"errors": form.errors}, status=HTTPStatus.BAD_REQUEST)
 
 
 class SPALogoutView(LogoutView):
@@ -217,7 +220,7 @@ def profile(request):
     if request.method == "POST":
         form = ProfileForm(request.POST, instance=account)
         if not form.is_valid():
-            return JsonResponse({"errors": form.errors}, status=400)
+            return JsonResponse({"errors": form.errors}, status=HTTPStatus.BAD_REQUEST)
         save_profile(form)
         return redirect("profile")
     return spa_shell()
@@ -268,10 +271,10 @@ class ProfileAPIView(SPAAPIView):
     def post(self, request):
         account = get_object_or_404(Profile, user=request.user)
         if not isinstance(request.data, dict):
-            return Response({"detail": Errors.DISPLAY_NAME_REQUIRED}, status=400)
+            return Response({"detail": Errors.DISPLAY_NAME_REQUIRED}, status=HTTPStatus.BAD_REQUEST)
         form = ProfileForm(request.data, instance=account)
         if not form.is_valid():
-            return Response({"errors": form.errors}, status=400)
+            return Response({"errors": form.errors}, status=HTTPStatus.BAD_REQUEST)
         return Response(account_data(save_profile(form)))
 
 
@@ -331,7 +334,7 @@ class StatisticsAPIView(SPAAPIView):
             field = filters.fields["profile"]
             profiles = [{"id": item.pk, "label": field.label_from_instance(item)} for item in field.queryset]
             if not filters.is_valid():
-                return Response({"errors": filters.errors, "profiles": profiles}, status=400)
+                return Response({"errors": filters.errors, "profiles": profiles}, status=HTTPStatus.BAD_REQUEST)
             selected = filters.cleaned_data["profile"]
         else:
             selected = request.user.profile
@@ -371,9 +374,9 @@ class PaymentDiagnosticsAPIView(SPAAPIView):
 
 
 def order_response(operation, created, serializer, started):
-    status = 201 if created else 200
+    status = HTTPStatus.CREATED if created else HTTPStatus.OK
     data = serializer(operation).data
-    flow.record(operation, "web", "client", "response", status_code=status, state=operation.state,
+    flow.record(operation, Node.WEB, Node.CLIENT, Action.RESPONSE, status_code=status, state=operation.state,
                 duration_ms=round((timezone.now() - started).total_seconds() * 1000))
     return Response(data, status=status)
 
@@ -385,11 +388,11 @@ def conflict_response(error, order, started):
         # The service resolved this operation inside the caller's buyer/key scope.
         data["operation_id"] = str(operation.pk)
         detail = {k: v for k, v in order.items() if k in ("amount", "currency", "scenario", "provider", "broker_fault")}
-        flow.record(operation, "client", "web", "request", at=started, method="POST", **detail)
-        flow.record(operation, "web", "postgres", "conflict", "error", idempotency="conflict",
+        flow.record(operation, Node.CLIENT, Node.WEB, Action.REQUEST, at=started, method="POST", **detail)
+        flow.record(operation, Node.WEB, Node.POSTGRES, Action.CONFLICT, FlowOutcome.ERROR, idempotency=Idempotency.CONFLICT,
                     changed_fields=", ".join(k for k, v in detail.items() if getattr(operation, k) != v))
-        flow.record(operation, "web", "client", "response", "error", status_code=409, state=operation.state)
-    return Response(data, status=409)
+        flow.record(operation, Node.WEB, Node.CLIENT, Action.RESPONSE, FlowOutcome.ERROR, status_code=HTTPStatus.CONFLICT, state=operation.state)
+    return Response(data, status=HTTPStatus.CONFLICT)
 
 
 class PaymentFlowAPIView(SPAAPIView):
@@ -432,10 +435,10 @@ class PaymentsAPIView(APIView):
         started = timezone.now()
         administrator = is_lab_admin(request.user)
         if not administrator and request.user.profile.role != Role.BUYER:
-            return Response({"detail": Errors.PAYMENT_ACCESS}, status=403)
+            return Response({"detail": Errors.PAYMENT_ACCESS}, status=HTTPStatus.FORBIDDEN)
         key = request.headers.get("Idempotency-Key", "")
         if not IDEMPOTENCY_KEY.fullmatch(key):
-            return Response({"detail": Errors.INVALID_KEY}, status=400)
+            return Response({"detail": Errors.INVALID_KEY}, status=HTTPStatus.BAD_REQUEST)
         form = (AdminOrder if administrator else Order)(data=request.data)
         form.is_valid(raise_exception=True)
         order = dict(form.validated_data)
@@ -444,13 +447,13 @@ class PaymentsAPIView(APIView):
         try:
             payment, created = services.create_payment(key, submitted_at=started, **order)
         except balances.InsufficientFunds as error:
-            log_event(log, logging.INFO, "payment_insufficient_funds", "Payment rejected for insufficient funds")
-            return Response({"code": ErrorCode.INSUFFICIENT_FUNDS, "detail": str(error)}, status=409)
+            log_event(log, logging.INFO, *Events.PAYMENT_INSUFFICIENT_FUNDS)
+            return Response({"code": ErrorCode.INSUFFICIENT_FUNDS, "detail": str(error)}, status=HTTPStatus.CONFLICT)
         except services.Conflict as error:
-            log_event(log, logging.WARNING, "payment_idempotency_conflict", "Payment idempotency conflict")
+            log_event(log, logging.WARNING, *Events.PAYMENT_IDEMPOTENCY_CONFLICT)
             return conflict_response(error, order, started)
         if not created:
-            log_event(log, logging.INFO, "payment_replayed", "Payment request replayed", payment_id=str(payment.pk))
+            log_event(log, logging.INFO, *Events.PAYMENT_REPLAYED, payment_id=str(payment.pk))
         return order_response(payment, created, PaymentView, started)
 
 
@@ -484,7 +487,7 @@ class TopUpsAPIView(APIView):
         started = timezone.now()
         key = request.headers.get("Idempotency-Key", "")
         if not IDEMPOTENCY_KEY.fullmatch(key):
-            return Response({"detail": Errors.INVALID_KEY}, status=400)
+            return Response({"detail": Errors.INVALID_KEY}, status=HTTPStatus.BAD_REQUEST)
         administrator = is_lab_admin(request.user)
         form = (AdminTopUpOrder if administrator else TopUpOrder)(data=request.data)
         form.is_valid(raise_exception=True)
@@ -494,12 +497,12 @@ class TopUpsAPIView(APIView):
         try:
             topup, created = topups.create_topup(key, submitted_at=started, **order)
         except topups.InvalidCryptoTopUp as error:
-            return Response({"detail": str(error)}, status=400)
+            return Response({"detail": str(error)}, status=HTTPStatus.BAD_REQUEST)
         except services.Conflict as error:
-            log_event(log, logging.WARNING, "topup_idempotency_conflict", "Top-up idempotency conflict")
+            log_event(log, logging.WARNING, *Events.TOPUP_IDEMPOTENCY_CONFLICT)
             return conflict_response(error, order, started)
         if not created:
-            log_event(log, logging.INFO, "topup_replayed", "Top-up request replayed", topup_id=str(topup.pk))
+            log_event(log, logging.INFO, *Events.TOPUP_REPLAYED, topup_id=str(topup.pk))
         return order_response(topup, created, TopUpView, started)
 
 
@@ -557,7 +560,7 @@ class CryptoWalletAPIView(APIView):
         topup = self.get_topup(request, topup_id)
         invoice = getattr(topup, "crypto_invoice", None)
         if invoice is None or invoice.expires_at is None:
-            return Response({"code": ErrorCode.INVOICE_PENDING, "detail": Errors.INVOICE_PENDING}, status=409)
+            return Response({"code": ErrorCode.INVOICE_PENDING, "detail": Errors.INVOICE_PENDING}, status=HTTPStatus.CONFLICT)
         return self.handle_wallet_request(request, topup)
 
 
@@ -566,7 +569,7 @@ class WalletActivityAPIView(CryptoWalletAPIView):
         event = WalletDialogEvent(data=request.data)
         event.is_valid(raise_exception=True)
         wallet_activity.record(topup, request.user.pk, **event.validated_data)
-        return Response(status=202)
+        return Response(status=HTTPStatus.ACCEPTED)
 
 
 class SimulatedTransferAPIView(CryptoWalletAPIView):
@@ -580,9 +583,9 @@ class SimulatedTransferAPIView(CryptoWalletAPIView):
                                    outcome=ErrorCode.INVALID_REQUEST)
             raise
         status, result = crypto_gateway.send_transfer(topup, form.validated_data)
-        if status in (200, 201):
+        if status in (HTTPStatus.OK, HTTPStatus.CREATED):
             wallet_activity.record(topup, request.user.pk, kind, http_status=status,
-                                   outcome=TransferOutcome.ACCEPTED if status == 201 else TransferOutcome.REPLAYED,
+                                   outcome=TransferOutcome.ACCEPTED if status == HTTPStatus.CREATED else TransferOutcome.REPLAYED,
                                    transfer_id=result)
             return Response({"transfer_id": result}, status=status)
         wallet_activity.record(topup, request.user.pk, kind, http_status=status, outcome=result)
@@ -614,18 +617,18 @@ class PaymentReconcileAPIView(APIView):
 
     def post(self, request, payment_id):
         if is_lab_admin(request.user):
-            return Response({"detail": Errors.RECONCILIATION_ACCESS}, status=403)
+            return Response({"detail": Errors.RECONCILIATION_ACCESS}, status=HTTPStatus.FORBIDDEN)
         account = request.user.profile
         get_object_or_404(payments_for_profile(account), pk=payment_id)
         if account.role == Role.BUYER:
-            return Response({"detail": Errors.RECONCILIATION_ACCESS}, status=403)
+            return Response({"detail": Errors.RECONCILIATION_ACCESS}, status=HTTPStatus.FORBIDDEN)
         try:
             services.reconcile(payment_id)
         except services.Conflict as error:
-            return Response({"detail": str(error)}, status=409)
-        log_event(log, logging.INFO, "payment_reconcile_requested", "Payment reconciliation requested",
+            return Response({"detail": str(error)}, status=HTTPStatus.CONFLICT)
+        log_event(log, logging.INFO, *Events.PAYMENT_RECONCILE_REQUESTED,
                   payment_id=str(payment_id))
-        return Response({"detail": PaymentText.RECONCILIATION_QUEUED}, status=202)
+        return Response({"detail": PaymentText.RECONCILIATION_QUEUED}, status=HTTPStatus.ACCEPTED)
 
 
 class PSPWebhookAPIView(APIView):
@@ -636,28 +639,28 @@ class PSPWebhookAPIView(APIView):
     def post(self, request):
         stamp = request.headers.get("X-Timestamp", "")
         if not re.fullmatch(r"[0-9]{1,12}", stamp) or abs(time.time() - int(stamp)) > 300:
-            log_event(log, logging.WARNING, "webhook_rejected", "Webhook timestamp rejected", reason=ErrorCode.INVALID_TIMESTAMP)
-            return Response(status=403)
+            log_event(log, logging.WARNING, *Events.WEBHOOK_TIMESTAMP_REJECTED, reason=ErrorCode.INVALID_TIMESTAMP)
+            return Response(status=HTTPStatus.FORBIDDEN)
         expected = hmac.new(settings.WEBHOOK_SECRET.encode(), stamp.encode() + b"." + request.body, hashlib.sha256)
         if not hmac.compare_digest(expected.hexdigest().encode(), request.headers.get("X-Signature", "").encode()):
-            log_event(log, logging.WARNING, "webhook_rejected", "Webhook signature rejected", reason=ErrorCode.INVALID_SIGNATURE)
-            return Response(status=403)
+            log_event(log, logging.WARNING, *Events.WEBHOOK_SIGNATURE_REJECTED, reason=ErrorCode.INVALID_SIGNATURE)
+            return Response(status=HTTPStatus.FORBIDDEN)
         form = Callback(data=request.data)
         form.is_valid(raise_exception=True)
-        flow.record({"payment_id": form.validated_data["payment_id"]}, "psp", "web", "webhook",
+        flow.record({"payment_id": form.validated_data["payment_id"]}, Node.PSP, Node.WEB, Action.WEBHOOK,
                     signature_valid=True, event_id=str(form.validated_data["event_id"]),
                     state=form.validated_data["state"], method="POST", route="/api/webhooks/psp/")
         try:
             fresh = services.accept_event(form.validated_data)
         except Payment.DoesNotExist:
-            return Response(status=404)
+            return Response(status=HTTPStatus.NOT_FOUND)
         except services.Conflict as error:
-            flow.record({"payment_id": form.validated_data["payment_id"]}, "web", "psp", "webhook_conflict",
-                        "error", status_code=409, reason=str(error))
-            log_event(log, logging.WARNING, "webhook_conflict", "Webhook delivery conflicted with payment state",
+            flow.record({"payment_id": form.validated_data["payment_id"]}, Node.WEB, Node.PSP, Action.WEBHOOK_CONFLICT,
+                        FlowOutcome.ERROR, status_code=HTTPStatus.CONFLICT, reason=str(error))
+            log_event(log, logging.WARNING, *Events.WEBHOOK_CONFLICT,
                       event_id=str(form.validated_data["event_id"]), payment_id=str(form.validated_data["payment_id"]),
                       state=str(form.validated_data["state"]), reason=str(error))
-            return Response({"detail": str(error)}, status=409)
+            return Response({"detail": str(error)}, status=HTTPStatus.CONFLICT)
         return Response({"duplicate": not fresh})
 
 

@@ -15,10 +15,12 @@ from django.db import close_old_connections, transaction
 from django.utils import timezone
 from kombu.serialization import dumps
 
+from infrastructure.messages import Events
 from infrastructure.observability import log_event
 from infrastructure.rabbit import rabbit_client
 from payments import flow
 from payments.errors import Errors
+from payments.flow_codes import Action, FlowOutcome, Node
 from payments.management.messages import CommandText
 from payments.messages import TopUpText
 from payments.models import Job, TopUpStep
@@ -63,10 +65,10 @@ async def _publish_job(*, job_id, job_kind, queue_name, **operation):
                 if not isinstance(confirmation, spec.Basic.Ack):
                     raise RuntimeError(Errors.PUBLISH_UNCONFIRMED)
     except Exception as error:
-        log_event(log, logging.WARNING, "outbox_publish_failed", "Outbox publication will be retried",
+        log_event(log, logging.WARNING, *Events.OUTBOX_PUBLISH_FAILED,
                   error_type=type(error).__name__, **attributes)
         raise PublishFailed from error
-    log_event(log, logging.INFO, "outbox_publish_confirmed", "RabbitMQ confirmed outbox publication", **attributes)
+    log_event(log, logging.INFO, *Events.OUTBOX_PUBLISH_CONFIRMED, **attributes)
     return message.headers["id"]
 
 
@@ -77,7 +79,7 @@ def publish_one(publish):
         # A real publication failure rolls back the relay transaction.
         if hasattr(error, "trace_fields"):
             operation, fields = error.trace_fields
-            flow.record(operation, "relay", "rabbit", "publish_failed", "error", **fields)
+            flow.record(operation, Node.RELAY, Node.RABBIT, Action.PUBLISH_FAILED, FlowOutcome.ERROR, **fields)
         raise
 
 
@@ -96,7 +98,7 @@ def _publish_one(publish):
         operation = {"topup_id": str(job.topup_id)}
     else:
         operation = {"payment_id": str(job.payment_id)}
-    queue = "audit" if job.kind == "audit" else "payments"
+    queue = job.queue
     fields = dict(job_id=job.pk, kind=job.kind, generation=job.generation, queue=queue)
     fault_stage = topup is not None and topup.broker_fault == job.kind
     if fault_stage and not topup.steps.filter(kind=TopUpStep.Kind.BROKER_WAIT).exists():
@@ -108,14 +110,13 @@ def _publish_one(publish):
         )
         job.publish_after = now + timedelta(seconds=BROKER_RETRY_SECONDS)
         job.save(update_fields=["publish_after"])
-        flow.record(operation, "relay", "rabbit", "broker_wait", "wait", **fields,
+        flow.record(operation, Node.RELAY, Node.RABBIT, Action.BROKER_WAIT, FlowOutcome.WAIT, **fields,
                     delay_seconds=BROKER_RETRY_SECONDS, publish_after=job.publish_after.isoformat())
-        transaction.on_commit(partial(log_event, log, logging.WARNING, "topup_broker_retry_scheduled",
-                                      "Simulated RabbitMQ failure delayed top-up", job_id=job.pk,
+        transaction.on_commit(partial(log_event, log, logging.WARNING, *Events.TOPUP_BROKER_RETRY_SCHEDULED, job_id=job.pk,
                                       job_kind=job.kind, delay_seconds=BROKER_RETRY_SECONDS, **operation))
         return True
 
-    flow.record(operation, "relay", "postgres", "relay_read", **fields)
+    flow.record(operation, Node.RELAY, Node.POSTGRES, Action.RELAY_READ, **fields)
     started = time.monotonic()
     try:
         message_id = publish(job_id=job.pk, job_kind=job.kind, **operation, queue_name=queue)
@@ -123,15 +124,14 @@ def _publish_one(publish):
         error.trace_fields = operation, {**fields, "error_type": type(error.__cause__).__name__,
                                          "duration_ms": round((time.monotonic() - started) * 1000)}
         raise
-    flow.record(operation, "relay", "rabbit", "published", **fields, message_id=message_id,
+    flow.record(operation, Node.RELAY, Node.RABBIT, Action.PUBLISHED, **fields, message_id=message_id,
                 duration_ms=round((time.monotonic() - started) * 1000))
     if fault_stage and not topup.steps.filter(kind=TopUpStep.Kind.BROKER_RETRY).exists():
         topup.steps.create(
             kind=TopUpStep.Kind.BROKER_RETRY,
             reason=TopUpText.BROKER_RETRY,
         )
-        transaction.on_commit(partial(log_event, log, logging.INFO, "topup_broker_retry_confirmed",
-                                      "Top-up publication resumed", job_id=job.pk, job_kind=job.kind, **operation))
+        transaction.on_commit(partial(log_event, log, logging.INFO, *Events.TOPUP_BROKER_RETRY_CONFIRMED, job_id=job.pk, job_kind=job.kind, **operation))
     job.publish_after = timezone.now() + timedelta(seconds=20)
     job.save(update_fields=["publish_after"])
     return True
@@ -147,7 +147,7 @@ class Command(BaseCommand):
             pass
 
     async def _run(self):
-        log_event(log, logging.INFO, "relay_started", "Outbox relay started")
+        log_event(log, logging.INFO, *Events.RELAY_STARTED)
         loop = asyncio.get_running_loop()
         loop.add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
         publish = async_to_sync(_publish_job)
@@ -162,10 +162,10 @@ class Command(BaseCommand):
                 except PublishFailed:
                     await asyncio.sleep(2)
                 except Exception as error:
-                    log_event(log, logging.ERROR, "relay_iteration_failed", "Outbox relay iteration failed", exc_info=True)
+                    log_event(log, logging.ERROR, *Events.RELAY_ITERATION_FAILED, exc_info=True)
                     sentry_sdk.capture_exception(error)
                     await asyncio.sleep(2)
         finally:
             loop.remove_signal_handler(signal.SIGTERM)
             await rabbit_client.close()
-            log_event(log, logging.INFO, "relay_stopped", "Outbox relay stopped")
+            log_event(log, logging.INFO, *Events.RELAY_STOPPED)

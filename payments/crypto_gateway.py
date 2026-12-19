@@ -1,5 +1,6 @@
 import re
 from dataclasses import dataclass
+from http import HTTPStatus
 
 import requests
 from django.conf import settings
@@ -45,7 +46,7 @@ def _request(topup, action, *, body=None):
         return response.status_code, data if isinstance(data, dict) else {}
     except (requests.RequestException, ValueError) as error:
         gateway._log_request(started, error=error, **fields)
-        return 503, {}
+        return HTTPStatus.SERVICE_UNAVAILABLE, {}
 
 
 def _snapshot(topup, data):
@@ -93,9 +94,9 @@ def reconcile(topup, *, submit):
         }
     action = ProviderAction.SUBMIT_INVOICE if submit else ProviderAction.VERIFY_INVOICE
     code, data = _request(topup, action, body=body)
-    if code == 404 and not submit and invoice.expires_at is None:
+    if code == HTTPStatus.NOT_FOUND and not submit and invoice.expires_at is None:
         return CryptoResult(Outcome.MISSING, ProviderText.INVOICE_MISSING.format(provider=topup.provider_name))
-    if code not in (200, 201):
+    if code not in (HTTPStatus.OK, HTTPStatus.CREATED):
         return CryptoResult(Outcome.UNKNOWN, ProviderText.HTTP.format(provider=topup.provider_name, code=code))
     snapshot = _snapshot(topup, data)
     if snapshot is None:
@@ -114,12 +115,12 @@ def reconcile(topup, *, submit):
 
 def send_transfer(topup, transfer):
     code, data = _request(topup, ProviderAction.TRANSFER, body=transfer)
-    if code == 409 and data.get("error") in (ErrorCode.INVOICE_EXPIRED, ErrorCode.TRANSFER_MISMATCH):
-        return 409, data["error"]
-    if code == 404:
-        return 409, ErrorCode.INVOICE_MISSING
-    if code in (200, 201):
+    if code == HTTPStatus.CONFLICT and data.get("error") in (ErrorCode.INVOICE_EXPIRED, ErrorCode.TRANSFER_MISMATCH):
+        return HTTPStatus.CONFLICT, data["error"]
+    if code == HTTPStatus.NOT_FOUND:
+        return HTTPStatus.CONFLICT, ErrorCode.INVOICE_MISSING
+    if code in (HTTPStatus.OK, HTTPStatus.CREATED):
         snapshot = _snapshot(topup, data)
         if snapshot and snapshot.transfer_id:
             return code, snapshot.transfer_id
-    return 503, ErrorCode.UNAVAILABLE
+    return HTTPStatus.SERVICE_UNAVAILABLE, ErrorCode.UNAVAILABLE

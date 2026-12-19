@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from random import randint
 
+from infrastructure.messages import InfrastructureErrors
 from infrastructure.redis import redis_client
 
 
@@ -31,7 +32,7 @@ class RateLimitService:
 
     def check(self, key, limit=100, window=60):
         if limit <= 0 or window <= 0:
-            raise ValueError("Invalid rate limit settings")
+            raise ValueError(InfrastructureErrors.INVALID_RATE_LIMIT)
 
         expiry = window + randint(0, window // 10)
         count, ttl = self.script(

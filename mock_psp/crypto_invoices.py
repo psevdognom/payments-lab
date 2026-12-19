@@ -1,5 +1,6 @@
 import time
 import uuid
+from http import HTTPStatus
 
 from payments import crypto
 from payments.errors import ErrorCode, MockErrors
@@ -59,33 +60,33 @@ def create(ledger, topup_id, data):
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
             (topup_id, amount, currency, asset, network, units, timestamp + crypto.INVOICE_SECONDS),
         )
-        return 201, _snapshot(_invoice(ledger, topup_id), timestamp)
+        return HTTPStatus.CREATED, _snapshot(_invoice(ledger, topup_id), timestamp)
     if (amount, currency, asset, network, units) != tuple(row[key] for key in ("amount", "currency", "asset", "network", "units")):
-        return 409, {"error": ErrorCode.INVOICE_CONFLICT}
-    return 200, _snapshot(row, timestamp)
+        return HTTPStatus.CONFLICT, {"error": ErrorCode.INVOICE_CONFLICT}
+    return HTTPStatus.OK, _snapshot(row, timestamp)
 
 
 def lookup(ledger, topup_id, *, scope=None):
     row = _invoice(ledger, topup_id, scope)
-    return (200, _snapshot(row, now())) if row else (404, {"error": ErrorCode.INVOICE_MISSING})
+    return (HTTPStatus.OK, _snapshot(row, now())) if row else (HTTPStatus.NOT_FOUND, {"error": ErrorCode.INVOICE_MISSING})
 
 
 def send_transfer(ledger, topup_id, data, *, scope=None):
     ledger.execute("BEGIN IMMEDIATE")
     row = _invoice(ledger, topup_id, scope)
     if row is None:
-        return 404, {"error": ErrorCode.INVOICE_MISSING}
+        return HTTPStatus.NOT_FOUND, {"error": ErrorCode.INVOICE_MISSING}
     timestamp = now()
     if not row["transfer_id"] and timestamp >= row["expires_at"]:
-        return 409, {"error": ErrorCode.INVOICE_EXPIRED}
+        return HTTPStatus.CONFLICT, {"error": ErrorCode.INVOICE_EXPIRED}
     expected = {key: row[key] for key in ("asset", "network", "units")}
     expected["destination"] = crypto.destination(topup_id, row["network"])
     if any(data.get(field) != value for field, value in expected.items()):
-        return 409, {"error": ErrorCode.TRANSFER_MISMATCH}
+        return HTTPStatus.CONFLICT, {"error": ErrorCode.TRANSFER_MISMATCH}
     if row["transfer_id"]:
-        return 200, _snapshot(row, timestamp)
+        return HTTPStatus.OK, _snapshot(row, timestamp)
     ledger.execute(
         "UPDATE crypto_invoices SET transfer_id = ?, transfer_at = ? WHERE topup_id = ?",
         (f"lab-tx-{uuid.uuid4().hex}", timestamp, topup_id),
     )
-    return 201, _snapshot(_invoice(ledger, topup_id), timestamp)
+    return HTTPStatus.CREATED, _snapshot(_invoice(ledger, topup_id), timestamp)

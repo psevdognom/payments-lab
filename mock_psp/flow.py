@@ -5,6 +5,9 @@ import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime
 
+from infrastructure.messages import LogText
+from payments.flow_codes import FlowOutcome, Operation
+
 log = logging.getLogger(__name__)
 ALLOWED = {"amount", "currency", "provider", "provider_reference", "provider_status", "state", "posts", "debits",
            "asset", "network", "units", "status", "confirmations", "transfer_id", "expires_at", "error", "scenario"}
@@ -20,7 +23,7 @@ def initialize(db):
     """)
 
 
-def record(ledger, operation, identifier, action, outcome="ok", *, payload=None, **data):
+def record(ledger, operation, identifier, action, outcome=FlowOutcome.OK, *, payload=None, **data):
     try:
         if payload:
             data.update({key: payload[key] for key in ALLOWED if key in payload})
@@ -30,7 +33,7 @@ def record(ledger, operation, identifier, action, outcome="ok", *, payload=None,
                           VALUES (?,?,?,?,?,?)""",
                        (operation, identifier, timestamp, action, outcome, json.dumps(data)))
     except (sqlite3.Error, ValueError, TypeError):
-        log.warning("PSP flow observation unavailable")
+        log.warning(LogText.PSP_FLOW_UNAVAILABLE)
 
 
 def read(db, operation, identifier, cursor):
@@ -39,7 +42,7 @@ def read(db, operation, identifier, cursor):
                         (operation, identifier, cursor))
     result = [{**dict(row), "data": json.loads(row["data"])} for row in events]
     callbacks = []
-    if operation == "payments":
+    if operation == Operation.PAYMENTS:
         callbacks = [dict(row) for row in db.execute(
             "SELECT event_id,remaining,due FROM callbacks WHERE payment_id=? AND remaining>0", (identifier,))]
     return {"events": result, "callbacks": callbacks}

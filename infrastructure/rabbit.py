@@ -5,13 +5,14 @@ from aio_pika import connect_robust
 from aio_pika.abc import AbstractRobustConnection
 from django.conf import settings
 
+from infrastructure.messages import Events, LogText
 from infrastructure.observability import log_event
 
 log = logging.getLogger(__name__)
 
 
 def _log_reconnect(_connection: AbstractRobustConnection) -> None:
-    log_event(log, logging.INFO, "rabbitmq_reconnected", "RabbitMQ reconnected")
+    log_event(log, logging.INFO, *Events.RABBITMQ_RECONNECTED)
 
 
 class _RabbitClient:
@@ -27,12 +28,12 @@ class _RabbitClient:
                 try:
                     connection = await connect_robust(settings.CELERY_BROKER_URL, timeout=5)
                 except Exception as error:
-                    log_event(log, logging.WARNING, "rabbitmq_connection_failed", "RabbitMQ connection failed",
+                    log_event(log, logging.WARNING, *Events.RABBITMQ_CONNECTION_FAILED,
                               error_type=type(error).__name__)
                     raise
                 connection.reconnect_callbacks.add(_log_reconnect)
                 self._connection = connection
-                log_event(log, logging.INFO, "rabbitmq_connected", "RabbitMQ connected")
+                log_event(log, logging.INFO, *Events.RABBITMQ_CONNECTED)
             return self._connection
 
     async def close(self) -> None:
@@ -40,7 +41,7 @@ class _RabbitClient:
             if self._connection is not None:
                 await self._connection.close()
                 self._connection = None
-                log_event(log, logging.INFO, "rabbitmq_closed", "RabbitMQ connection closed")
+                log_event(log, logging.INFO, *Events.RABBITMQ_CLOSED)
 
 
 rabbit_client = _RabbitClient()
@@ -61,8 +62,8 @@ class RabbitConnection:
 
 if __name__ == "__main__":
     async def main():
-        print("Connecting to RabbitMQ...")
+        print(LogText.RABBIT_CONNECTING)
         async with RabbitConnection(rabbit_client) as connection:
-            print("Connected to RabbitMQ:", connection)
+            print(LogText.RABBIT_CONNECTED, connection)
 
     asyncio.run(main())

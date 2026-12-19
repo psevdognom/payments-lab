@@ -10,6 +10,7 @@ from rest_framework.exceptions import ValidationError
 
 from . import crypto, flow
 from .errors import Errors
+from .flow_codes import CALLBACK_PREFIX, UNKNOWN_STAGE, Action, FlowOutcome, Node, Operation, PendingKind
 from .models import Job, Payment, Scenario, State, TopUpState
 from .provider_codes import DEFAULT_TOPUP_PROVIDER
 
@@ -26,15 +27,15 @@ def psp_events(kind, identifier, cursor):
         events = []
         for row in body["events"]:
             action = row["action"]
-            source, target = "psp", "sqlite"
-            if action == "delayed":
-                target = "psp"
-            elif action.startswith("callback_"):
-                target = "web"
+            source, target = Node.PSP, Node.SQLITE
+            if action == Action.DELAYED:
+                target = Node.PSP
+            elif action.startswith(CALLBACK_PREFIX):
+                target = Node.WEB
             created = datetime.fromisoformat(row["created"]).astimezone(UTC)
             events.append(dict(id=f'psp-{row["id"]}', created=created, source=source, target=target,
                                action=action, outcome=row["outcome"], data=flow.safe_data(row["data"])))
-        pending = [dict(kind="webhook", source="psp", target="web", event_id=item["event_id"], remaining=item["remaining"],
+        pending = [dict(kind=PendingKind.WEBHOOK, source=Node.PSP, target=Node.WEB, event_id=item["event_id"], remaining=item["remaining"],
                         due=datetime.fromtimestamp(item["due"], UTC)) for item in body["callbacks"]]
         return events, pending, body["events"][-1]["id"] if events else cursor, True
     except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError, OverflowError, OSError):
@@ -44,13 +45,13 @@ def psp_events(kind, identifier, cursor):
 def historical(operation):
     rows = operation.entries if isinstance(operation, Payment) else operation.steps
     for item in rows.order_by("pk"):
-        yield dict(id=f"history-{item.pk}", source="postgres", target="postgres", action="history",
-                   outcome="ok", created=item.created, data=dict(reason=item.reason,
+        yield dict(id=f"history-{item.pk}", source=Node.POSTGRES, target=Node.POSTGRES, action=Action.HISTORY,
+                   outcome=FlowOutcome.OK, created=item.created, data=dict(reason=item.reason,
                    state=getattr(item, "state", None), kind=getattr(item, "kind", None)))
     if isinstance(operation, Payment):
         for receipt in operation.receipt_set.all():
-            yield dict(id=f"receipt-{receipt.pk}", source="web", target="postgres", action="receipt",
-                       outcome="ok", created=receipt.created, data=dict(event_id=str(receipt.pk),
+            yield dict(id=f"receipt-{receipt.pk}", source=Node.WEB, target=Node.POSTGRES, action=Action.RECEIPT,
+                       outcome=FlowOutcome.OK, created=receipt.created, data=dict(event_id=str(receipt.pk),
                        deliveries=receipt.deliveries, state=receipt.state))
 
 
@@ -63,21 +64,21 @@ def pending_jobs(operation, payment, now):
     latest = {}
     observations = operation.flow_events.filter(
         data__job_id__in=[job.pk for job in jobs],
-        action__in=["recovery", "published", "received", "publish_failed", "job_failed", "broker_wait", "exporting"],
+        action__in=[Action.RECOVERY, Action.PUBLISHED, Action.RECEIVED, Action.PUBLISH_FAILED, Action.JOB_FAILED, Action.BROKER_WAIT, Action.EXPORTING],
     ).order_by("created", "pk").values_list("action", "data")
     for action, data in observations:
         latest[data["job_id"], data.get("generation", 0)] = action
     pending = []
     for job in jobs:
-        stage = latest.get((job.pk, job.generation), "scheduled")
+        stage = latest.get((job.pk, job.generation), Action.SCHEDULED)
         due = max(job.due, job.publish_after)
-        if stage in ("received", "exporting", "published") and due <= now:
-            stage = "scheduled"
-        worker = "audit" if job.kind == "audit" else "worker"
+        if stage in (Action.RECEIVED, Action.EXPORTING, Action.PUBLISHED) and due <= now:
+            stage = Action.SCHEDULED
+        worker = flow.worker_for(job)
         source, target = {
-            "published": ("rabbit", worker), "received": (worker, worker), "exporting": ("audit", "mongo"),
-            "broker_wait": ("relay", "rabbit"), "publish_failed": ("relay", "rabbit"),
-        }.get(stage, ("postgres", "relay"))
+            Action.PUBLISHED: (Node.RABBIT, worker), Action.RECEIVED: (worker, worker), Action.EXPORTING: (Node.AUDIT, Node.MONGO),
+            Action.BROKER_WAIT: (Node.RELAY, Node.RABBIT), Action.PUBLISH_FAILED: (Node.RELAY, Node.RABBIT),
+        }.get(stage, (Node.POSTGRES, Node.RELAY))
         pending.append(dict(job_id=job.pk, generation=job.generation, kind=job.kind, source=source, target=target,
                             stage=stage, due=due, entry_id=job.entry_id))
     return pending
@@ -89,11 +90,11 @@ def report(operation, cursor):
         raise ValidationError({"cursor": Errors.INVALID_CURSOR})
     local, remote = map(int, match.groups())
     payment = isinstance(operation, Payment)
-    kind = "payments" if payment else "topups"
+    kind = Operation.PAYMENTS if payment else Operation.TOPUPS
     rows = list(operation.flow_events.filter(pk__gt=local).order_by("pk")[:PAGE_SIZE])
     events = [dict(id=f"db-{e.pk}", created=e.created, action=e.action, source=e.source, target=e.target,
                    outcome=e.outcome, data=flow.safe_data(e.data)) for e in rows]
-    partial = not operation.flow_events.filter(action__in=["payment_created", "topup_created"]).exists()
+    partial = not operation.flow_events.filter(action__in=[Action.PAYMENT_CREATED, Action.TOPUP_CREATED]).exists()
     if partial and not local:
         events.extend(historical(operation))
     other, callbacks, remote, available = psp_events(kind, operation.pk, remote)
@@ -106,22 +107,22 @@ def report(operation, cursor):
     now = timezone.now()
     pending = pending_jobs(operation, payment, now)
     if operation.state not in TERMINAL:
-        last_call = operation.flow_events.filter(action__in=["psp_request", "psp_result"]).order_by("-created").first()
-        if last_call and last_call.action == "psp_request" and (now - last_call.created).total_seconds() < 3:
-            pending.insert(0, dict(kind="psp", method=last_call.data["method"], route=last_call.data["route"],
-                                   source=last_call.source, target="psp"))
+        last_call = operation.flow_events.filter(action__in=[Action.PSP_REQUEST, Action.PSP_RESULT]).order_by("-created").first()
+        if last_call and last_call.action == Action.PSP_REQUEST and (now - last_call.created).total_seconds() < 3:
+            pending.insert(0, dict(kind=PendingKind.PSP, method=last_call.data["method"], route=last_call.data["route"],
+                                   source=last_call.source, target=Node.PSP))
     pending.extend(callbacks)
     if payment and not available and operation.scenario == Scenario.DUPLICATE:
         if not operation.receipt_set.filter(deliveries__gte=2).exists():
-            pending.append({"kind": "webhook", "stage": "unknown", "source": "psp", "target": "web"})
+            pending.append({"kind": PendingKind.WEBHOOK, "stage": UNKNOWN_STAGE, "source": Node.PSP, "target": Node.WEB})
     invoice = getattr(operation, "crypto_invoice", None)
     if invoice and invoice.expires_at and operation.state not in TERMINAL:
-        pending.insert(0, dict(kind="confirmations" if invoice.transfer_id else "transfer",
-                               source="psp" if invoice.transfer_id else "client", target="psp",
+        pending.insert(0, dict(kind=PendingKind.CONFIRMATIONS if invoice.transfer_id else PendingKind.TRANSFER,
+                               source=Node.PSP if invoice.transfer_id else Node.CLIENT, target=Node.PSP,
                                confirmations=invoice.confirmations, required=crypto.REQUIRED_CONFIRMATIONS[invoice.network],
                                due=None if invoice.transfer_id else datetime.fromtimestamp(invoice.expires_at, UTC)))
     if operation.state == State.REVIEW:
-        pending.insert(0, {"kind": "review", "source": "client", "target": "web"})
+        pending.insert(0, {"kind": PendingKind.REVIEW, "source": Node.CLIENT, "target": Node.WEB})
     more = len(rows) == PAGE_SIZE or len(other) == PAGE_SIZE
     return {
         "operation": {"id": str(operation.pk), "state": operation.state,
@@ -133,7 +134,7 @@ def report(operation, cursor):
                                              "provider_status": operation.provider_status}),
                       **({"crypto_asset": invoice.asset, "crypto_network": invoice.network} if invoice else {})},
         "events": events, "pending": pending, "partial": partial, "server_time": now,
-        "sources": {"postgres": True, "psp": available},
+        "sources": {Node.POSTGRES: True, Node.PSP: available},
         "cursor": f"{rows[-1].pk if rows else local}.{remote}", "more": more,
-        "live": more or operation.state not in TERMINAL or any(row["kind"] != "review" for row in pending),
+        "live": more or operation.state not in TERMINAL or any(row["kind"] != PendingKind.REVIEW for row in pending),
     }

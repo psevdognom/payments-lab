@@ -11,15 +11,18 @@ import time
 import uuid
 from contextlib import closing
 from decimal import Decimal
+from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 import requests
 import sentry_sdk
 
+from infrastructure.messages import Events
 from infrastructure.observability import configure_logging, init_sentry, log_event, service_name
 from payments import crypto
 from payments.errors import ErrorCode, MockErrors
+from payments.flow_codes import Action, FlowOutcome, Operation
 from payments.provider_codes import (
     DEFAULT_TOPUP_PROVIDER, SKRILL_CHECKOUT, TOPUP_PROVIDER_LABELS, WISE_QUOTES, LedgerState, Provider, ProviderAction,
 )
@@ -72,11 +75,11 @@ def charge(payment_id, data):
                            (payment_id, *details))
         row = connection.execute("SELECT * FROM charges WHERE payment_id=?", (payment_id,)).fetchone()
         if details != (row["amount"], row["currency"], row["scenario"]):
-            return 409, {"error": MockErrors.KEY_CONFLICT}, False
+            return HTTPStatus.CONFLICT, {"error": MockErrors.KEY_CONFLICT}, False
         connection.execute("UPDATE charges SET posts=posts+1 WHERE payment_id=?", (payment_id,))
         if row["state"] == LedgerState.ABSENT:
             if row["posts"] == 0 and row["scenario"] in (Scenario.LIMIT, Scenario.ERROR):
-                code = 429 if row["scenario"] == Scenario.LIMIT else 503
+                code = HTTPStatus.TOO_MANY_REQUESTS if row["scenario"] == Scenario.LIMIT else HTTPStatus.SERVICE_UNAVAILABLE
                 return code, {"error": row["scenario"]}, False
             state = LedgerState.DECLINED if row["scenario"] == Scenario.DECLINE else LedgerState.SUCCEEDED
             connection.execute("UPDATE charges SET state=?, debits=? WHERE payment_id=?",
@@ -85,7 +88,7 @@ def charge(payment_id, data):
                 connection.execute("INSERT INTO callbacks(event_id,payment_id,remaining,due) VALUES (?,?,2,?)",
                                    (str(uuid.uuid4()), payment_id, time.time()))
         result = dict(connection.execute("SELECT * FROM charges WHERE payment_id=?", (payment_id,)).fetchone())
-        code = 402 if result["state"] == LedgerState.DECLINED else 200
+        code = HTTPStatus.PAYMENT_REQUIRED if result["state"] == LedgerState.DECLINED else HTTPStatus.OK
         return code, result, row["posts"] == 0 and row["scenario"] == Scenario.TIMEOUT
 
 
@@ -93,7 +96,7 @@ def lookup(payment_id):
     with closing(connect()) as connection:
         row = connection.execute("SELECT * FROM charges WHERE payment_id=? AND state!=?",
                                  (payment_id, LedgerState.ABSENT)).fetchone()
-        return (200, dict(row)) if row else (404, {"error": LedgerState.ABSENT})
+        return (HTTPStatus.OK, dict(row)) if row else (HTTPStatus.NOT_FOUND, {"error": LedgerState.ABSENT})
 
 
 def submit_topup(topup_id, data):
@@ -112,16 +115,16 @@ def submit_topup(topup_id, data):
             )
         else:
             if details != (row["amount"], row["currency"], row["scenario"], row["provider"]):
-                return 409, {"error": MockErrors.KEY_CONFLICT}, False
+                return HTTPStatus.CONFLICT, {"error": MockErrors.KEY_CONFLICT}, False
             connection.execute("UPDATE topups SET posts=posts+1 WHERE topup_id=?", (topup_id,))
         result = dict(connection.execute("SELECT * FROM topups WHERE topup_id=?", (topup_id,)).fetchone())
-        return 402 if state == LedgerState.DECLINED else 200, result, row is None and data["scenario"] == Scenario.TIMEOUT
+        return HTTPStatus.PAYMENT_REQUIRED if state == LedgerState.DECLINED else HTTPStatus.OK, result, row is None and data["scenario"] == Scenario.TIMEOUT
 
 
 def lookup_topup(topup_id):
     with closing(connect()) as connection:
         row = connection.execute("SELECT * FROM topups WHERE topup_id=?", (topup_id,)).fetchone()
-        return (200, dict(row)) if row else (404, {"error": LedgerState.ABSENT})
+        return (HTTPStatus.OK, dict(row)) if row else (HTTPStatus.NOT_FOUND, {"error": LedgerState.ABSENT})
 
 
 def send_next():
@@ -136,7 +139,7 @@ def send_next():
         body = json.dumps(payload, separators=(",", ":")).encode()
         stamp = str(int(time.time()))
         signature = hmac.new(SECRET.encode(), stamp.encode() + b"." + body, hashlib.sha256).hexdigest()
-        flow.record(LEDGER, "payments", event["payment_id"], "callback_send", "active",
+        flow.record(LEDGER, Operation.PAYMENTS, event["payment_id"], Action.CALLBACK_SEND, FlowOutcome.ACTIVE,
                     event_id=event["event_id"], remaining=event["remaining"], attempt=event["failures"] + 1)
         try:
             response = requests.post(CALLBACK, data=body, timeout=2, headers={
@@ -145,19 +148,19 @@ def send_next():
             response.raise_for_status()
         except requests.RequestException as error:
             delay = min(60, 2 ** min(6, event["failures"]))
-            flow.record(LEDGER, "payments", event["payment_id"], "callback_retry", "error",
+            flow.record(LEDGER, Operation.PAYMENTS, event["payment_id"], Action.CALLBACK_RETRY, FlowOutcome.ERROR,
                         event_id=event["event_id"], delay_seconds=delay, error_type=type(error).__name__)
-            log_event(log, logging.WARNING, "webhook_delivery_failed", "Mock PSP webhook delivery will be retried",
+            log_event(log, logging.WARNING, *Events.WEBHOOK_DELIVERY_FAILED,
                       payment_id=event["payment_id"], event_id=event["event_id"], error_type=type(error).__name__,
                       attempt=event["failures"] + 1, delay_seconds=delay)
             connection.execute("UPDATE callbacks SET due=?,failures=failures+1 WHERE event_id=?",
                                (time.time() + delay, event["event_id"]))
         else:
-            flow.record(LEDGER, "payments", event["payment_id"], "callback_done",
+            flow.record(LEDGER, Operation.PAYMENTS, event["payment_id"], Action.CALLBACK_DONE,
                         event_id=event["event_id"], remaining=event["remaining"] - 1, status_code=response.status_code)
             connection.execute("UPDATE callbacks SET remaining=remaining-1,due=? WHERE event_id=?",
                                (time.time() + 1, event["event_id"]))
-            log_event(log, logging.INFO, "webhook_delivered", "Mock PSP delivered webhook",
+            log_event(log, logging.INFO, *Events.WEBHOOK_DELIVERED,
                       payment_id=event["payment_id"], event_id=event["event_id"], status_code=response.status_code)
 
 
@@ -166,7 +169,7 @@ def deliver():
         try:
             send_next()
         except sqlite3.Error as error:
-            log_event(log, logging.ERROR, "webhook_ledger_failed", "Mock PSP webhook ledger failed", exc_info=True)
+            log_event(log, logging.ERROR, *Events.WEBHOOK_LEDGER_FAILED, exc_info=True)
             sentry_sdk.capture_exception(error)
         time.sleep(0.4)
 
@@ -182,7 +185,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def log_error(self, fmt, *args):
-        log_event(log, logging.WARNING, "psp_http_rejected", "Mock PSP rejected malformed HTTP")
+        log_event(log, logging.WARNING, *Events.PSP_HTTP_REJECTED)
 
     def request_data(self, *, form=False):
         size = int(self.headers.get("Content-Length", "0"))
@@ -208,35 +211,35 @@ class Handler(BaseHTTPRequestHandler):
     def reply(self, code, payload, **operation):
         plain = isinstance(payload, str)
         body = (payload if plain else json.dumps(payload)).encode()
-        level = logging.WARNING if code >= 500 or code in (400, 409, 429) else logging.INFO
-        log_event(log, level, "psp_http_response", "Provider response", status_code=code,
+        level = logging.WARNING if code >= HTTPStatus.INTERNAL_SERVER_ERROR or code in (HTTPStatus.BAD_REQUEST, HTTPStatus.CONFLICT, HTTPStatus.TOO_MANY_REQUESTS) else logging.INFO
+        log_event(log, level, *Events.PSP_HTTP_RESPONSE, status_code=code,
                   http_method=self.command, state=None if plain else payload.get("state"), **operation)
         try:
             self.send_response(code)
             self.send_header("Content-Type", "text/plain" if plain else "application/json")
             self.send_header("Content-Length", str(len(body)))
-            if code == 429:
+            if code == HTTPStatus.TOO_MANY_REQUESTS:
                 self.send_header("Retry-After", "4")
             self.end_headers()
             self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
-            log_event(log, logging.DEBUG, "psp_client_disconnected", "Mock PSP client disconnected", **operation)
+            log_event(log, logging.DEBUG, *Events.PSP_CLIENT_DISCONNECTED, **operation)
 
     def do_GET(self):
         if self.path.startswith("/internal/flow/"):
             try:
                 operation, identifier, cursor = self.path[len("/internal/flow/"):].split("/")
-                if operation not in ("payments", "topups") or not cursor.isdigit() or len(cursor) > 18:
+                if operation not in (Operation.PAYMENTS, Operation.TOPUPS) or not cursor.isdigit() or len(cursor) > 18:
                     raise ValueError
                 with closing(connect()) as db:
                     data = flow.read(db, operation, str(uuid.UUID(identifier)), int(cursor))
             except ValueError:
-                self.reply(404, {"error": MockErrors.INVALID_FLOW})
+                self.reply(HTTPStatus.NOT_FOUND, {"error": MockErrors.INVALID_FLOW})
                 return
             except sqlite3.Error:
-                self.reply(503, {"error": ErrorCode.UNAVAILABLE})
+                self.reply(HTTPStatus.SERVICE_UNAVAILABLE, {"error": ErrorCode.UNAVAILABLE})
                 return
-            self.reply(200, data)
+            self.reply(HTTPStatus.OK, data)
             return
         if self.path.startswith(("/paypal/", "/wise/", "/skrill/")):
             self.provider_request()
@@ -248,23 +251,23 @@ class Handler(BaseHTTPRequestHandler):
             if self.path.startswith("/topups/"):
                 topup_id = self.identifier("/topups/")
                 code, payload = lookup_topup(topup_id)
-                self.ledger_event("topups", topup_id, code, payload)
+                self.ledger_event(Operation.TOPUPS, topup_id, code, payload)
                 self.reply(code, payload, topup_id=topup_id, route="/topups/{topup_id}")
             else:
                 payment_id = self.identifier("/charges/")
                 code, payload = lookup(payment_id)
-                self.ledger_event("payments", payment_id, code, payload)
+                self.ledger_event(Operation.PAYMENTS, payment_id, code, payload)
                 self.reply(code, payload, payment_id=payment_id, route="/charges/{payment_id}")
         except ValueError:
-            self.reply(404, {"error": MockErrors.UNKNOWN_RESOURCE})
+            self.reply(HTTPStatus.NOT_FOUND, {"error": MockErrors.UNKNOWN_RESOURCE})
 
     def ledger_event(self, operation, identifier, code, payload, slow=False):
         if self.headers.get("X-Lab-Diagnostics") == "1":
             return
-        flow.record(LEDGER, operation, identifier, "ledger_read" if self.command == "GET" else "ledger_write",
-                    "error" if code >= 400 else "ok", payload=payload, status_code=code, method=self.command)
+        flow.record(LEDGER, operation, identifier, Action.LEDGER_READ if self.command == "GET" else Action.LEDGER_WRITE,
+                    FlowOutcome.ERROR if code >= HTTPStatus.BAD_REQUEST else FlowOutcome.OK, payload=payload, status_code=code, method=self.command)
         if slow:
-            flow.record(LEDGER, operation, identifier, "delayed", "wait", delay_seconds=3)
+            flow.record(LEDGER, operation, identifier, Action.DELAYED, FlowOutcome.WAIT, delay_seconds=3)
 
     def do_POST(self):
         if self.path.startswith(("/paypal/", "/wise/", "/skrill/")):
@@ -281,11 +284,11 @@ class Handler(BaseHTTPRequestHandler):
             data = self.operation_data(Scenario.values)
             code, payload, slow = charge(payment_id, data)
         except (KeyError, ValueError, TypeError):
-            self.reply(400, {"error": MockErrors.INVALID_CHARGE})
+            self.reply(HTTPStatus.BAD_REQUEST, {"error": MockErrors.INVALID_CHARGE})
             return
-        self.ledger_event("payments", payment_id, code, payload, slow)
+        self.ledger_event(Operation.PAYMENTS, payment_id, code, payload, slow)
         if slow:
-            log_event(log, logging.WARNING, "psp_response_delayed", "Mock PSP simulates a payment timeout",
+            log_event(log, logging.WARNING, *Events.PSP_PAYMENT_TIMEOUT,
                       payment_id=payment_id)
             time.sleep(3)
         self.reply(code, payload, payment_id=payment_id, route="/charges/{payment_id}")
@@ -298,11 +301,11 @@ class Handler(BaseHTTPRequestHandler):
             data = self.operation_data(TOPUP_SCENARIOS)
             code, payload, slow = submit_topup(topup_id, data)
         except (KeyError, ValueError, TypeError):
-            self.reply(400, {"error": MockErrors.INVALID_TOPUP})
+            self.reply(HTTPStatus.BAD_REQUEST, {"error": MockErrors.INVALID_TOPUP})
             return
-        self.ledger_event("topups", topup_id, code, payload, slow)
+        self.ledger_event(Operation.TOPUPS, topup_id, code, payload, slow)
         if slow:
-            log_event(log, logging.WARNING, "psp_response_delayed", "Mock PSP simulates a top-up timeout",
+            log_event(log, logging.WARNING, *Events.PSP_TOPUP_TIMEOUT,
                       topup_id=topup_id)
             time.sleep(3)
         self.reply(code, payload, topup_id=topup_id, route="/topups/{topup_id}")
@@ -318,36 +321,36 @@ class Handler(BaseHTTPRequestHandler):
                     topup_id = str(uuid.UUID(self.headers.get("X-External-Correlation-Id", "")))
                     with closing(connect()) as db, db:
                         code, payload = providers.quote(db, topup_id, data)
-                    self.ledger_event("topups", topup_id, code, {"provider": Provider.WISE, "provider_status": ProviderAction.QUOTE
-                                                               if code == 200 else payload["error"]})
+                    self.ledger_event(Operation.TOPUPS, topup_id, code, {"provider": Provider.WISE, "provider_status": ProviderAction.QUOTE
+                                                               if code == HTTPStatus.OK else payload["error"]})
                     self.reply(code, payload, topup_id=topup_id, provider=Provider.WISE, route=WISE_QUOTES)
                     return
                 with closing(connect()) as db:
                     topup_id, details = providers.submission(db, url.path, self.headers, data)
                 code, row, slow = submit_topup(topup_id, details)
-                if code == 409:
-                    self.ledger_event("topups", topup_id, code, row)
+                if code == HTTPStatus.CONFLICT:
+                    self.ledger_event(Operation.TOPUPS, topup_id, code, row)
                     self.reply(code, row, topup_id=topup_id)
                     return
-                code = 201 if row["provider"] == Provider.PAYPAL and row["posts"] == 1 else 200
+                code = HTTPStatus.CREATED if row["provider"] == Provider.PAYPAL and row["posts"] == 1 else HTTPStatus.OK
             else:
                 with closing(connect()) as db:
                     row = providers.lookup(db, url.path, providers.parameters(url.query))
                 if row is None:
-                    self.reply(404, {"error": ErrorCode.NOT_FOUND})
+                    self.reply(HTTPStatus.NOT_FOUND, {"error": ErrorCode.NOT_FOUND})
                     return
-                topup_id, code = row["topup_id"], 200
+                topup_id, code = row["topup_id"], HTTPStatus.OK
             status, payload = providers.receipt(row, created=post)
         except (KeyError, ValueError, TypeError):
-            self.reply(400, {"error": ErrorCode.INVALID_REQUEST})
+            self.reply(HTTPStatus.BAD_REQUEST, {"error": ErrorCode.INVALID_REQUEST})
             return
         except sqlite3.Error:
-            self.reply(503, {"error": ErrorCode.UNAVAILABLE})
+            self.reply(HTTPStatus.SERVICE_UNAVAILABLE, {"error": ErrorCode.UNAVAILABLE})
             return
         observation = dict(row, provider_status=status)
         if post:
             observation.pop("state")
-        self.ledger_event("topups", topup_id, code, observation, slow)
+        self.ledger_event(Operation.TOPUPS, topup_id, code, observation, slow)
         if slow:
             time.sleep(3)
         self.reply(code, payload, topup_id=topup_id, provider=row["provider"])
@@ -390,19 +393,19 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     code, payload = crypto_invoices.create(ledger, topup_id, data)
         except (KeyError, ValueError, TypeError, AttributeError):
-            self.reply(400, {"error": ErrorCode.INVALID_CRYPTO_REQUEST}, route=route)
+            self.reply(HTTPStatus.BAD_REQUEST, {"error": ErrorCode.INVALID_CRYPTO_REQUEST}, route=route)
             return
         except sqlite3.Error:
-            self.reply(503, {"error": ErrorCode.UNAVAILABLE}, route=route)
+            self.reply(HTTPStatus.SERVICE_UNAVAILABLE, {"error": ErrorCode.UNAVAILABLE}, route=route)
             return
-        self.ledger_event("topups", topup_id, code, dict(payload, provider_reference=payload.get("invoice_id"),
+        self.ledger_event(Operation.TOPUPS, topup_id, code, dict(payload, provider_reference=payload.get("invoice_id"),
                                                        provider_status=payload.get("status")))
         self.reply(code, payload, topup_id=topup_id, route=route, provider=payload.get("asset"))
 
 
 class PSPServer(ThreadingHTTPServer):
     def handle_error(self, request, client_address):
-        log_event(log, logging.ERROR, "psp_handler_failed", "Mock PSP HTTP handler failed", exc_info=True)
+        log_event(log, logging.ERROR, *Events.PSP_HANDLER_FAILED, exc_info=True)
         sentry_sdk.capture_exception()
 
 
@@ -413,8 +416,8 @@ if __name__ == "__main__":
         initialize()
         with PSPServer(("0.0.0.0", 9000), Handler) as server:
             threading.Thread(target=deliver, daemon=True).start()
-            log_event(log, logging.INFO, "psp_started", "Mock PSP listening")
+            log_event(log, logging.INFO, *Events.PSP_STARTED)
             server.serve_forever()
     except Exception:
-        log_event(log, logging.CRITICAL, "psp_stopped_unexpectedly", "Mock PSP stopped unexpectedly", exc_info=True)
+        log_event(log, logging.CRITICAL, *Events.PSP_STOPPED_UNEXPECTEDLY, exc_info=True)
         raise
