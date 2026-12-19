@@ -174,4 +174,6 @@ def finish(job_id, generation, result):
     job.save(update_fields=["done", "kind", "due", "publish_after", "generation"])
     transaction.on_commit(partial(log_event, log, logging.INFO, "topup_transition", "Top-up step committed",
                                   topup_id=str(topup.pk), job_id=job.pk, generation=generation, action=str(kind),
-                                  state=str(topup.state), outcome=result.outcome, reason=topup.reason))
+                                  state=str(topup.state), outcome=result.outcome, reason=topup.reason,
+                                  provider=topup.provider_name, provider_reference=topup.provider_reference or None,
+                                  provider_status=topup.provider_status or None))

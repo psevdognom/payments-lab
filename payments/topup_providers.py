@@ -47,7 +47,8 @@ def money(topup):
 
 def request(topup, action, route, *, headers=None, **kwargs):
     post = action != "verify"
-    fields = {"topup_id": str(topup.pk), "action": action, "provider": topup.provider}
+    fields = {"topup_id": str(topup.pk), "action": action, "provider": topup.provider,
+              "provider_reference": topup.provider_reference or None}
     started = gateway._start_request(
         fields, "POST" if post else "GET", route, provider=topup.provider,
         provider_reference=topup.provider_reference or None, amount=topup.amount, currency=topup.currency,
@@ -59,8 +60,8 @@ def request(topup, action, route, *, headers=None, **kwargs):
         send = requests.post if post else requests.get
         response = send(endpoint, headers=headers, timeout=(1, 1.5), allow_redirects=False, **kwargs)
     except requests.RequestException as error:
-        gateway._log_request(started, error=error, outcome="timeout" if isinstance(error, requests.Timeout)
-                             else "unknown", **fields)
+        outcome = "timeout" if isinstance(error, requests.Timeout) else "unknown"
+        gateway._log_request(started, error=error, outcome=outcome, **fields)
         raise
     gateway._log_request(started, status_code=response.status_code, **fields)
     if response.status_code not in ((200, 201) if post else (200,)):
@@ -71,6 +72,12 @@ def request(topup, action, route, *, headers=None, **kwargs):
 def require(condition):
     if not condition:
         raise ValueError("provider response mismatch")
+
+
+def receipt(topup, route, *, params=None):
+    data = request(topup, "verify", route, params=params).json(parse_float=Decimal)
+    require(isinstance(data, dict) and data.get("provider", topup.provider) == topup.provider)
+    return data
 
 
 class CheckoutProvider(TopUpProvider):
@@ -129,7 +136,7 @@ class PayPal(CheckoutProvider):
     def lookup(self, topup):
         route = PAYPAL_ORDERS + ("/{id}" if topup.provider_reference else "")
         params = None if topup.provider_reference else {"reference_id": str(topup.pk)}
-        data = request(topup, "verify", route, params=params).json()
+        data = receipt(topup, route, params=params)
         unit, = data["purchase_units"]
         expected = {"value": money(topup), "currency_code": topup.currency}
         require(re.fullmatch("[A-Z0-9]{17}", data["id"]) and data["intent"] == "CAPTURE"
@@ -138,7 +145,8 @@ class PayPal(CheckoutProvider):
             return data["id"], data["status"], "waiting"
         # A completed order can contain a declined capture.
         capture, = unit["payments"]["captures"]
-        require(data["status"] == "COMPLETED" and capture["amount"] == expected and capture["final_capture"] is True)
+        require(data["status"] == "COMPLETED" and capture["amount"] == expected and capture["final_capture"] is True
+                and re.fullmatch("[A-Z0-9]{17}", capture["id"]))
         status = capture["status"]
         return data["id"], status, {"COMPLETED": "succeeded", "DECLINED": "declined", "PENDING": "waiting"}[status]
 
@@ -150,6 +158,7 @@ class Wise(CheckoutProvider):
             "sourceCurrency": topup.currency, "targetCurrency": topup.currency, "targetAmount": topup.amount / 100,
         }).json(parse_float=Decimal)
         require(quote["sourceCurrency"] == quote["targetCurrency"] == topup.currency
+                and type(quote["targetAmount"]) in (int, Decimal)
                 and quote["targetAmount"] == Decimal(money(topup)))
         data = request(topup, "submit", WISE_TRANSFERS, json={
             "customerTransactionId": identifier, "targetAccount": 1, "quoteUuid": str(uuid.UUID(quote["id"])),
@@ -158,7 +167,8 @@ class Wise(CheckoutProvider):
 
     def _receipt(self, topup, data):
         require(type(data["id"]) is int and 0 < data["id"] < 2**63
-                and data["customerTransactionId"] == str(topup.pk) and data["targetAccount"] == 1
+                and data["customerTransactionId"] == str(topup.pk)
+                and type(data["targetAccount"]) is int and data["targetAccount"] == 1
                 and data["targetCurrency"] == topup.currency and type(data["targetValue"]) in (Decimal, int)
                 and data["targetValue"] == Decimal(money(topup)))
         require(data["status"] in ("incoming_payment_waiting", "processing", "funds_converted",
@@ -168,7 +178,7 @@ class Wise(CheckoutProvider):
     def lookup(self, topup):
         route = WISE_TRANSFERS + ("/{id}" if topup.provider_reference else "")
         params = None if topup.provider_reference else {"customerTransactionId": str(topup.pk)}
-        data = request(topup, "verify", route, params=params).json(parse_float=Decimal)
+        data = receipt(topup, route, params=params)
         reference, status = self._receipt(topup, data)
         outcome = {"outgoing_payment_sent": "succeeded", "cancelled": "declined", "funds_refunded": "declined"}
         return reference, status, outcome.get(status, "waiting")
@@ -185,7 +195,7 @@ class Skrill(CheckoutProvider):
         return "", "0"
 
     def lookup(self, topup):
-        data = request(topup, "verify", SKRILL_QUERY, params={"action": "status_trn", "trn_id": str(topup.pk)}).json()
+        data = receipt(topup, SKRILL_QUERY, params={"action": "status_trn", "trn_id": str(topup.pk)})
         require(data["transaction_id"] == str(topup.pk) and re.fullmatch("[0-9]{1,32}", data["mb_transaction_id"])
                 and data["mb_amount"] == money(topup) and data["mb_currency"] == topup.currency
                 and type(data["status"]) is int)

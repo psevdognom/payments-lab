@@ -18,8 +18,11 @@ def initialize(ledger):
     """)
 
 
-def _invoice(ledger, topup_id):
-    return ledger.execute("SELECT * FROM crypto_invoices WHERE topup_id = ?", (topup_id,)).fetchone()
+def _invoice(ledger, topup_id, scope=None):
+    row = ledger.execute("SELECT * FROM crypto_invoices WHERE topup_id = ?", (topup_id,)).fetchone()
+    if row and scope and (row["asset"], row["network"]) != scope:
+        return None
+    return row
 
 
 def _snapshot(row, timestamp):
@@ -61,14 +64,14 @@ def create(ledger, topup_id, data):
     return 200, _snapshot(row, timestamp)
 
 
-def lookup(ledger, topup_id):
-    row = _invoice(ledger, topup_id)
+def lookup(ledger, topup_id, *, scope=None):
+    row = _invoice(ledger, topup_id, scope)
     return (200, _snapshot(row, now())) if row else (404, {"error": "invoice_missing"})
 
 
-def send_transfer(ledger, topup_id, data):
+def send_transfer(ledger, topup_id, data, *, scope=None):
     ledger.execute("BEGIN IMMEDIATE")
-    row = _invoice(ledger, topup_id)
+    row = _invoice(ledger, topup_id, scope)
     if row is None:
         return 404, {"error": "invoice_missing"}
     timestamp = now()

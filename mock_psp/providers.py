@@ -50,7 +50,8 @@ def minor_units(value):
 def quote(db, topup_id, data):
     currency = data["targetCurrency"]
     amount = minor_units(data["targetAmount"])
-    if data["sourceCurrency"] != currency or currency not in ("RUB", "EUR", "USD"):
+    if (data["sourceCurrency"] != currency or currency not in ("RUB", "EUR", "USD")
+            or type(data["targetAmount"]) not in (int, Decimal)):
         raise ValueError
     db.execute("BEGIN IMMEDIATE")
     db.execute("INSERT OR IGNORE INTO wise_quotes VALUES (?,?,?,?)", (str(uuid.uuid4()), topup_id, amount, currency))
@@ -67,14 +68,15 @@ def submission(db, path, headers, data):
         provider = "paypal"
         unit, = data["purchase_units"]
         identifier = unit["reference_id"]
-        if data["intent"] != "CAPTURE" or headers.get("PayPal-Request-Id") != identifier:
+        if (data["intent"] != "CAPTURE" or headers.get("PayPal-Request-Id") != identifier
+                or not isinstance(unit["amount"]["value"], str)):
             raise ValueError
         amount = minor_units(unit["amount"]["value"])
         currency = unit["amount"]["currency_code"]
     elif path == WISE_TRANSFERS:
         provider = "wise"
         identifier = data["customerTransactionId"]
-        if data["targetAccount"] != 1 or not isinstance(data["quoteUuid"], str):
+        if type(data["targetAccount"]) is not int or data["targetAccount"] != 1 or not isinstance(data["quoteUuid"], str):
             raise ValueError
         row = db.execute("SELECT * FROM wise_quotes WHERE id=?", (data["quoteUuid"],)).fetchone()
         if not row or row["topup_id"] != identifier:
@@ -100,9 +102,9 @@ def lookup(db, path, query):
         if query["action"] != "status_trn":
             raise ValueError
         provider, key = "skrill", "trn_id"
-    elif path == PAYPAL_ORDERS or path.startswith(PAYPAL_ORDERS + "/"):
+    elif path == PAYPAL_ORDERS or re.fullmatch(PAYPAL_ORDERS + "/[A-Z0-9]{17}", path):
         provider, key = "paypal", "reference_id"
-    elif path == WISE_TRANSFERS or path.startswith(WISE_TRANSFERS + "/"):
+    elif path == WISE_TRANSFERS or re.fullmatch(WISE_TRANSFERS + "/[0-9]{1,19}", path):
         provider, key = "wise", "customerTransactionId"
     else:
         raise ValueError

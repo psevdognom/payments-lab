@@ -46,7 +46,7 @@ async function logout() {
         <button :disabled="loggingOut">Выйти</button>
       </form>
     </nav>
-    <span v-else>Локальный стенд · Mock PSP</span>
+    <span v-else>Локальный стенд · Тестовые платежи</span>
   </header>
   <main>
     <p v-if="error" role="alert" class="errorlist">{{ error }}</p>
