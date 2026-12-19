@@ -41,6 +41,12 @@ class Outcome(StrEnum):
     TIMEOUT = "timeout"
 
 
+class LedgerState(StrEnum):
+    ABSENT = "absent"
+    SUCCEEDED = Outcome.SUCCEEDED
+    DECLINED = Outcome.DECLINED
+
+
 class InvoiceStatus(StrEnum):
     CREATING = "creating"
     AWAITING_TRANSFER = "awaiting_transfer"

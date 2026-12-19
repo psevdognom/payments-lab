@@ -8,12 +8,13 @@ from django.conf import settings
 from django.core.cache import cache
 from django.core.management.base import BaseCommand, CommandError
 
-from payments.models import Profile, Role, Scenario
+from payments.management.messages import CommandErrors, CommandText
+from payments.models import Profile, Role, Scenario, State
 from payments.tasks import audit_client
 
 
 class Command(BaseCommand):
-    help = "Создаёт шесть тестовых платежей и проверяет весь стек"
+    help = CommandText.SMOKE
 
     def add_arguments(self, parser):
         parser.add_argument("--buyer", default="demo-buyer-1")
@@ -26,8 +27,8 @@ class Command(BaseCommand):
             buyer = Profile.objects.get(user__username=options["buyer"], role=Role.BUYER)
             merchant = Profile.objects.get(user__username=options["merchant"], role=Role.MERCHANT)
         except Profile.DoesNotExist as error:
-            raise CommandError("Укажите существующего покупателя и мерчанта") from error
-        password = os.getenv("LAB_SMOKE_PASSWORD") or getpass(f"Пароль {buyer.user.username}: ")
+            raise CommandError(CommandErrors.ACCOUNTS_REQUIRED) from error
+        password = os.getenv("LAB_SMOKE_PASSWORD") or getpass(CommandText.PASSWORD_PROMPT.format(username=buyer.user.username))
         login = root + "/login/"
         session.get(login, timeout=5).raise_for_status()
         signed_in = session.post(login, data={
@@ -40,7 +41,7 @@ class Command(BaseCommand):
         panel.raise_for_status()
         if (identity.json()["account"]["id"] != buyer.pk or not panel.json()["can_create"]
                 or cache.get(f"lab:payments:total:{buyer.pk}") is None):
-            raise CommandError("Вход покупателя, панель или кэш счётчика недоступны")
+            raise CommandError(CommandErrors.PANEL_UNAVAILABLE)
         session.headers["X-CSRFToken"] = session.cookies["csrftoken"]
         payments = {}
         for scenario in Scenario.values:
@@ -53,33 +54,36 @@ class Command(BaseCommand):
             conflict = session.post(url, json={**data, "amount": 100}, headers=headers, timeout=5)
             payment_id = first.json()["id"]
             if (first.status_code, replay.status_code, replay.json()["id"], conflict.status_code) != (201, 200, payment_id, 409):
-                raise CommandError("Нарушен контракт идемпотентности")
+                raise CommandError(CommandErrors.IDEMPOTENCY)
             payments[scenario] = payment_id
         end = time.monotonic() + 90
         while payments and time.monotonic() < end:
             for scenario, payment_id in list(payments.items()):
                 view = session.get(f"{root}/api/payments/{payment_id}/", timeout=5).json()
-                expected = "declined" if scenario == "decline" else "succeeded"
+                expected = State.DECLINED if scenario == Scenario.DECLINE else State.SUCCEEDED
                 if view["state"] != expected:
                     continue
-                if scenario == "duplicate" and sum(hook["deliveries"] for hook in view["webhooks"]) < 2:
+                if scenario == Scenario.DUPLICATE and sum(hook["deliveries"] for hook in view["webhooks"]) < 2:
                     continue
                 response = session.get(f"{settings.PSP_URL}/charges/{payment_id}", timeout=3)
                 response.raise_for_status()
                 ledger = response.json()
-                posts = 2 if scenario in ("5xx", "rate_limit") else 1
-                if ledger["debits"] != int(expected == "succeeded") or ledger["posts"] != posts:
-                    raise CommandError(f"{scenario}: расходятся счётчики PSP {ledger}")
-                if scenario in ("timeout", "5xx") and view["checks"] < 1:
-                    raise CommandError(f"{scenario}: отсутствует сверка")
-                if scenario == "duplicate" and len(view["webhooks"]) != 1:
-                    raise CommandError("Повторный webhook не распознан")
+                posts = 2 if scenario in (Scenario.ERROR, Scenario.LIMIT) else 1
+                if ledger["debits"] != int(expected == State.SUCCEEDED) or ledger["posts"] != posts:
+                    raise CommandError(CommandErrors.COUNTER_MISMATCH.format(scenario=scenario, ledger=ledger))
+                if scenario in (Scenario.TIMEOUT, Scenario.ERROR) and view["checks"] < 1:
+                    raise CommandError(CommandErrors.NO_CHECK.format(operation=scenario))
+                if scenario == Scenario.DUPLICATE and len(view["webhooks"]) != 1:
+                    raise CommandError(CommandErrors.DUPLICATE_WEBHOOK)
                 collection = audit_client().payments.audit
                 if collection.count_documents({"payment_id": payment_id}) != len(view["history"]):
                     continue
-                self.stdout.write(f"{scenario:12} {expected:10} POST={posts} debits={ledger['debits']} checks={view['checks']} id={payment_id}")
+                self.stdout.write(CommandText.RESULT.format(
+                    scenario=scenario, state=expected, posts=posts, debits=ledger["debits"],
+                    checks=view["checks"], payment_id=payment_id,
+                ))
                 del payments[scenario]
             if payments:
                 time.sleep(0.6)
         if payments:
-            raise CommandError(f"Истекло время ожидания: {payments}")
+            raise CommandError(CommandErrors.TIMEOUT.format(payments=payments))

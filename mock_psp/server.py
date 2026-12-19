@@ -19,7 +19,11 @@ import sentry_sdk
 
 from infrastructure.observability import configure_logging, init_sentry, log_event, service_name
 from payments import crypto
-from payments.provider_codes import DEFAULT_TOPUP_PROVIDER, SKRILL_CHECKOUT, TOPUP_PROVIDER_LABELS, WISE_QUOTES
+from payments.errors import ErrorCode, MockErrors
+from payments.provider_codes import (
+    DEFAULT_TOPUP_PROVIDER, SKRILL_CHECKOUT, TOPUP_PROVIDER_LABELS, WISE_QUOTES, LedgerState, Provider, ProviderAction,
+)
+from payments.statuses import CURRENCIES, TOPUP_SCENARIOS, Scenario
 
 from . import crypto_invoices, flow, providers
 
@@ -37,10 +41,10 @@ def connect():
 
 def initialize():
     with closing(connect()) as connection, connection:
-        connection.executescript("""
+        connection.executescript(f"""
             CREATE TABLE IF NOT EXISTS charges (
                 payment_id TEXT PRIMARY KEY, amount INTEGER, currency TEXT, scenario TEXT,
-                state TEXT DEFAULT 'absent', posts INTEGER DEFAULT 0, debits INTEGER DEFAULT 0
+                state TEXT DEFAULT '{LedgerState.ABSENT}', posts INTEGER DEFAULT 0, debits INTEGER DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS callbacks (
                 event_id TEXT PRIMARY KEY, payment_id TEXT, remaining INTEGER, due REAL, failures INTEGER DEFAULT 0
@@ -48,13 +52,13 @@ def initialize():
             CREATE TABLE IF NOT EXISTS topups (
                 topup_id TEXT PRIMARY KEY, amount INTEGER NOT NULL, currency TEXT NOT NULL,
                 scenario TEXT NOT NULL, state TEXT NOT NULL, posts INTEGER NOT NULL DEFAULT 1,
-                provider TEXT NOT NULL DEFAULT 'mock'
+                provider TEXT NOT NULL DEFAULT '{DEFAULT_TOPUP_PROVIDER}'
             );
         """)
         connection.execute("BEGIN IMMEDIATE")
         columns = connection.execute("PRAGMA table_info(topups)")
         if not any(column["name"] == "provider" for column in columns):
-            connection.execute("ALTER TABLE topups ADD COLUMN provider TEXT NOT NULL DEFAULT 'mock'")
+            connection.execute(f"ALTER TABLE topups ADD COLUMN provider TEXT NOT NULL DEFAULT '{DEFAULT_TOPUP_PROVIDER}'")
         providers.initialize(connection)
         crypto_invoices.initialize(connection)
         flow.initialize(connection)
@@ -68,34 +72,36 @@ def charge(payment_id, data):
                            (payment_id, *details))
         row = connection.execute("SELECT * FROM charges WHERE payment_id=?", (payment_id,)).fetchone()
         if details != (row["amount"], row["currency"], row["scenario"]):
-            return 409, {"error": "idempotency conflict"}, False
+            return 409, {"error": MockErrors.KEY_CONFLICT}, False
         connection.execute("UPDATE charges SET posts=posts+1 WHERE payment_id=?", (payment_id,))
-        if row["state"] == "absent":
-            if row["posts"] == 0 and row["scenario"] in ("rate_limit", "5xx"):
-                code = 429 if row["scenario"] == "rate_limit" else 503
+        if row["state"] == LedgerState.ABSENT:
+            if row["posts"] == 0 and row["scenario"] in (Scenario.LIMIT, Scenario.ERROR):
+                code = 429 if row["scenario"] == Scenario.LIMIT else 503
                 return code, {"error": row["scenario"]}, False
-            state = "declined" if row["scenario"] == "decline" else "succeeded"
+            state = LedgerState.DECLINED if row["scenario"] == Scenario.DECLINE else LedgerState.SUCCEEDED
             connection.execute("UPDATE charges SET state=?, debits=? WHERE payment_id=?",
-                               (state, int(state == "succeeded"), payment_id))
-            if row["scenario"] == "duplicate":
+                               (state, int(state == LedgerState.SUCCEEDED), payment_id))
+            if row["scenario"] == Scenario.DUPLICATE:
                 connection.execute("INSERT INTO callbacks(event_id,payment_id,remaining,due) VALUES (?,?,2,?)",
                                    (str(uuid.uuid4()), payment_id, time.time()))
         result = dict(connection.execute("SELECT * FROM charges WHERE payment_id=?", (payment_id,)).fetchone())
-        return 402 if result["state"] == "declined" else 200, result, row["posts"] == 0 and row["scenario"] == "timeout"
+        code = 402 if result["state"] == LedgerState.DECLINED else 200
+        return code, result, row["posts"] == 0 and row["scenario"] == Scenario.TIMEOUT
 
 
 def lookup(payment_id):
     with closing(connect()) as connection:
-        row = connection.execute("SELECT * FROM charges WHERE payment_id=? AND state!='absent'", (payment_id,)).fetchone()
-        return (200, dict(row)) if row else (404, {"error": "absent"})
+        row = connection.execute("SELECT * FROM charges WHERE payment_id=? AND state!=?",
+                                 (payment_id, LedgerState.ABSENT)).fetchone()
+        return (200, dict(row)) if row else (404, {"error": LedgerState.ABSENT})
 
 
 def submit_topup(topup_id, data):
     provider = data.get("provider", DEFAULT_TOPUP_PROVIDER)
     if not isinstance(provider, str) or provider not in TOPUP_PROVIDER_LABELS:
-        raise ValueError("unknown top-up provider")
+        raise ValueError(MockErrors.UNKNOWN_PROVIDER)
     details = (data["amount"], data["currency"], data["scenario"], provider)
-    state = "declined" if data["scenario"] == "decline" else "succeeded"
+    state = LedgerState.DECLINED if data["scenario"] == Scenario.DECLINE else LedgerState.SUCCEEDED
     with closing(connect()) as connection, connection:
         connection.execute("BEGIN IMMEDIATE")
         row = connection.execute("SELECT * FROM topups WHERE topup_id=?", (topup_id,)).fetchone()
@@ -106,16 +112,16 @@ def submit_topup(topup_id, data):
             )
         else:
             if details != (row["amount"], row["currency"], row["scenario"], row["provider"]):
-                return 409, {"error": "idempotency conflict"}, False
+                return 409, {"error": MockErrors.KEY_CONFLICT}, False
             connection.execute("UPDATE topups SET posts=posts+1 WHERE topup_id=?", (topup_id,))
         result = dict(connection.execute("SELECT * FROM topups WHERE topup_id=?", (topup_id,)).fetchone())
-        return 402 if state == "declined" else 200, result, row is None and data["scenario"] == "timeout"
+        return 402 if state == LedgerState.DECLINED else 200, result, row is None and data["scenario"] == Scenario.TIMEOUT
 
 
 def lookup_topup(topup_id):
     with closing(connect()) as connection:
         row = connection.execute("SELECT * FROM topups WHERE topup_id=?", (topup_id,)).fetchone()
-        return (200, dict(row)) if row else (404, {"error": "absent"})
+        return (200, dict(row)) if row else (404, {"error": LedgerState.ABSENT})
 
 
 def send_next():
@@ -195,7 +201,7 @@ class Handler(BaseHTTPRequestHandler):
     def operation_data(self, scenarios):
         data = self.request_data()
         if (type(data["amount"]) is not int or not 1 <= data["amount"] <= 10**12
-                or data["currency"] not in ("RUB", "USD", "EUR") or data["scenario"] not in scenarios):
+                or data["currency"] not in CURRENCIES or data["scenario"] not in scenarios):
             raise ValueError
         return data
 
@@ -225,10 +231,10 @@ class Handler(BaseHTTPRequestHandler):
                 with closing(connect()) as db:
                     data = flow.read(db, operation, str(uuid.UUID(identifier)), int(cursor))
             except ValueError:
-                self.reply(404, {"error": "invalid flow"})
+                self.reply(404, {"error": MockErrors.INVALID_FLOW})
                 return
             except sqlite3.Error:
-                self.reply(503, {"error": "unavailable"})
+                self.reply(503, {"error": ErrorCode.UNAVAILABLE})
                 return
             self.reply(200, data)
             return
@@ -250,7 +256,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.ledger_event("payments", payment_id, code, payload)
                 self.reply(code, payload, payment_id=payment_id, route="/charges/{payment_id}")
         except ValueError:
-            self.reply(404, {"error": "unknown resource"})
+            self.reply(404, {"error": MockErrors.UNKNOWN_RESOURCE})
 
     def ledger_event(self, operation, identifier, code, payload, slow=False):
         if self.headers.get("X-Lab-Diagnostics") == "1":
@@ -272,10 +278,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             payment_id = self.identifier("/charges/")
-            data = self.operation_data(("success", "decline", "5xx", "timeout", "rate_limit", "duplicate"))
+            data = self.operation_data(Scenario.values)
             code, payload, slow = charge(payment_id, data)
         except (KeyError, ValueError, TypeError):
-            self.reply(400, {"error": "invalid charge"})
+            self.reply(400, {"error": MockErrors.INVALID_CHARGE})
             return
         self.ledger_event("payments", payment_id, code, payload, slow)
         if slow:
@@ -289,10 +295,10 @@ class Handler(BaseHTTPRequestHandler):
             topup_id = self.identifier("/topups/")
             if self.headers.get("Idempotency-Key") != topup_id:
                 raise ValueError
-            data = self.operation_data(("success", "decline", "timeout"))
+            data = self.operation_data(TOPUP_SCENARIOS)
             code, payload, slow = submit_topup(topup_id, data)
         except (KeyError, ValueError, TypeError):
-            self.reply(400, {"error": "invalid topup"})
+            self.reply(400, {"error": MockErrors.INVALID_TOPUP})
             return
         self.ledger_event("topups", topup_id, code, payload, slow)
         if slow:
@@ -312,9 +318,9 @@ class Handler(BaseHTTPRequestHandler):
                     topup_id = str(uuid.UUID(self.headers.get("X-External-Correlation-Id", "")))
                     with closing(connect()) as db, db:
                         code, payload = providers.quote(db, topup_id, data)
-                    self.ledger_event("topups", topup_id, code, {"provider": "wise", "provider_status": "quote"
+                    self.ledger_event("topups", topup_id, code, {"provider": Provider.WISE, "provider_status": ProviderAction.QUOTE
                                                                if code == 200 else payload["error"]})
-                    self.reply(code, payload, topup_id=topup_id, provider="wise", route=WISE_QUOTES)
+                    self.reply(code, payload, topup_id=topup_id, provider=Provider.WISE, route=WISE_QUOTES)
                     return
                 with closing(connect()) as db:
                     topup_id, details = providers.submission(db, url.path, self.headers, data)
@@ -323,20 +329,20 @@ class Handler(BaseHTTPRequestHandler):
                     self.ledger_event("topups", topup_id, code, row)
                     self.reply(code, row, topup_id=topup_id)
                     return
-                code = 201 if row["provider"] == "paypal" and row["posts"] == 1 else 200
+                code = 201 if row["provider"] == Provider.PAYPAL and row["posts"] == 1 else 200
             else:
                 with closing(connect()) as db:
                     row = providers.lookup(db, url.path, providers.parameters(url.query))
                 if row is None:
-                    self.reply(404, {"error": "not_found"})
+                    self.reply(404, {"error": ErrorCode.NOT_FOUND})
                     return
                 topup_id, code = row["topup_id"], 200
             status, payload = providers.receipt(row, created=post)
         except (KeyError, ValueError, TypeError):
-            self.reply(400, {"error": "invalid_request"})
+            self.reply(400, {"error": ErrorCode.INVALID_REQUEST})
             return
         except sqlite3.Error:
-            self.reply(503, {"error": "unavailable"})
+            self.reply(503, {"error": ErrorCode.UNAVAILABLE})
             return
         observation = dict(row, provider_status=status)
         if post:
@@ -384,10 +390,10 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     code, payload = crypto_invoices.create(ledger, topup_id, data)
         except (KeyError, ValueError, TypeError, AttributeError):
-            self.reply(400, {"error": "invalid_crypto_request"}, route=route)
+            self.reply(400, {"error": ErrorCode.INVALID_CRYPTO_REQUEST}, route=route)
             return
         except sqlite3.Error:
-            self.reply(503, {"error": "unavailable"}, route=route)
+            self.reply(503, {"error": ErrorCode.UNAVAILABLE}, route=route)
             return
         self.ledger_event("topups", topup_id, code, dict(payload, provider_reference=payload.get("invoice_id"),
                                                        provider_status=payload.get("status")))

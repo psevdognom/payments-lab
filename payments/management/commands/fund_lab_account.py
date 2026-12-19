@@ -1,11 +1,12 @@
 from django.core.management.base import BaseCommand, CommandError
 
 from payments import balances
+from payments.management.messages import CommandErrors, CommandText
 from payments.models import CURRENCIES, Profile, Role
 
 
 class Command(BaseCommand):
-    help = "Пополняет тестовый баланс покупателя в копейках или центах"
+    help = CommandText.FUND_ACCOUNT
 
     def add_arguments(self, parser):
         parser.add_argument("buyer_username")
@@ -16,10 +17,12 @@ class Command(BaseCommand):
         try:
             buyer = Profile.objects.get(role=Role.BUYER, user__username=options["buyer_username"])
         except Profile.DoesNotExist as error:
-            raise CommandError("Покупатель не найден") from error
+            raise CommandError(CommandErrors.BUYER_NOT_FOUND) from error
         currency = options["currency"]
         try:
             available = balances.fund(buyer, currency, options["amount_minor"])
         except ValueError as error:
             raise CommandError(str(error)) from error
-        self.stdout.write(f"{options['buyer_username']} {currency} · Доступно: {available}")
+        self.stdout.write(CommandText.BALANCE.format(
+            username=options["buyer_username"], currency=currency, available=available,
+        ))

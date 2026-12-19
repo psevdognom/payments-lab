@@ -18,9 +18,14 @@ from kombu.serialization import dumps
 from infrastructure.observability import log_event
 from infrastructure.rabbit import rabbit_client
 from payments import flow
+from payments.errors import Errors
+from payments.management.messages import CommandText
+from payments.messages import TopUpText
 from payments.models import Job, TopUpStep
+from payments.statuses import JobKind
 from payments.tasks import consume
 
+BROKER_RETRY_SECONDS = 6
 log = logging.getLogger("payments.relay")
 
 
@@ -56,7 +61,7 @@ async def _publish_job(*, job_id, job_kind, queue_name, **operation):
                                             exclusive=queue.exclusive, arguments=queue.queue_arguments)
                 confirmation = await channel.default_exchange.publish(message, routing_key=queue_name, mandatory=True)
                 if not isinstance(confirmation, spec.Basic.Ack):
-                    raise RuntimeError("RabbitMQ did not acknowledge the outbox message")
+                    raise RuntimeError(Errors.PUBLISH_UNCONFIRMED)
     except Exception as error:
         log_event(log, logging.WARNING, "outbox_publish_failed", "Outbox publication will be retried",
                   error_type=type(error).__name__, **attributes)
@@ -95,18 +100,19 @@ def _publish_one(publish):
     fields = dict(job_id=job.pk, kind=job.kind, generation=job.generation, queue=queue)
     fault_stage = topup is not None and topup.broker_fault == job.kind
     if fault_stage and not topup.steps.filter(kind=TopUpStep.Kind.BROKER_WAIT).exists():
-        stage = f"отправка в {topup.provider_name}" if job.kind == "submit" else f"сверка с {topup.provider_name}"
+        stage = TopUpText.BROKER_SUBMIT if job.kind == JobKind.SUBMIT else TopUpText.BROKER_VERIFY
         topup.steps.create(
             kind=TopUpStep.Kind.BROKER_WAIT,
-            reason=f"Имитация недоступности брокера · {stage} · повтор через 6 секунд",
+            reason=TopUpText.BROKER_WAIT.format(stage=stage.format(provider=topup.provider_name),
+                                               seconds=BROKER_RETRY_SECONDS),
         )
-        job.publish_after = now + timedelta(seconds=6)
+        job.publish_after = now + timedelta(seconds=BROKER_RETRY_SECONDS)
         job.save(update_fields=["publish_after"])
         flow.record(operation, "relay", "rabbit", "broker_wait", "wait", **fields,
-                    delay_seconds=6, publish_after=job.publish_after.isoformat())
+                    delay_seconds=BROKER_RETRY_SECONDS, publish_after=job.publish_after.isoformat())
         transaction.on_commit(partial(log_event, log, logging.WARNING, "topup_broker_retry_scheduled",
                                       "Simulated RabbitMQ failure delayed top-up", job_id=job.pk,
-                                      job_kind=job.kind, delay_seconds=6, **operation))
+                                      job_kind=job.kind, delay_seconds=BROKER_RETRY_SECONDS, **operation))
         return True
 
     flow.record(operation, "relay", "postgres", "relay_read", **fields)
@@ -122,7 +128,7 @@ def _publish_one(publish):
     if fault_stage and not topup.steps.filter(kind=TopUpStep.Kind.BROKER_RETRY).exists():
         topup.steps.create(
             kind=TopUpStep.Kind.BROKER_RETRY,
-            reason="RabbitMQ подтвердил публикацию задания",
+            reason=TopUpText.BROKER_RETRY,
         )
         transaction.on_commit(partial(log_event, log, logging.INFO, "topup_broker_retry_confirmed",
                                       "Top-up publication resumed", job_id=job.pk, job_kind=job.kind, **operation))
@@ -132,7 +138,7 @@ def _publish_one(publish):
 
 
 class Command(BaseCommand):
-    help = "Доставляет готовые команды outbox в RabbitMQ"
+    help = CommandText.RELAY
 
     def handle(self, *args, **options):
         try:
