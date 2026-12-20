@@ -35,6 +35,21 @@ class ProviderLedger(TestCase):
         self.assertEqual(code, 409)
         self.assertEqual(server.lookup(self.payment_id)[1]["currency"], "RUB")
 
+    @patch("mock_psp.server.requests.post")
+    def test_early_webhooks_share_event_and_charge(self, post):
+        post.return_value.status_code = 200
+        details = {**self.details, "scenario": "early_webhook"}
+        _, first, slow = server.charge(self.payment_id, details)
+        self.assertEqual((first["debits"], slow), (1, True))
+        self.assertTrue(server.send_next())
+        server.send_next()
+        _, replay, slow = server.charge(self.payment_id, details)
+        server.send_next()
+        self.assertEqual((replay["debits"], slow), (1, False))
+        self.assertEqual(post.call_count, 2)
+        first, second = post.call_args_list
+        self.assertEqual(first.kwargs["data"], second.kwargs["data"])
+
     def test_simultaneous_duplicate_charge(self):
         barrier = Barrier(2)
 

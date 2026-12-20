@@ -1,6 +1,7 @@
 import { Scenario } from '../codes.js'
 
 export const scenarioHelp = {
+  [Scenario.EARLY_WEBHOOK]: 'PSP спишет сумму и дважды отправит один webhook до таймаута. Первая доставка подтвердит платёж.',
   [Scenario.SUCCESS]: 'PSP сразу подтверждает оплату.',
   [Scenario.DECLINE]: 'PSP отклоняет платёж. Резерв возвращается на доступный баланс.',
   [Scenario.TIMEOUT]: 'PSP проведёт списание, а ответ придёт после таймаута. Сверка найдёт оплату.',
@@ -10,6 +11,8 @@ export const scenarioHelp = {
 }
 
 export const panelText = {
+  debit: 'Списание',
+  after: 'Баланс покупателя после списания (включая резерв)',
   heading: 'Управление платежами',
   administrator: 'Администратор',
   loading: 'Загрузка панели…',

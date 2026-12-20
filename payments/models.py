@@ -168,6 +168,7 @@ class TopUpStep(models.Model):
 
 
 class Entry(models.Model):
+    buyer_balance_after = models.PositiveBigIntegerField(null=True, editable=False)
     payment = models.ForeignKey(
         Payment, related_name="entries", on_delete=models.CASCADE
     )

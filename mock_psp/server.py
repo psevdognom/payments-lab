@@ -38,7 +38,7 @@ from payments.provider_codes import (
     Provider,
     ProviderAction,
 )
-from payments.statuses import CURRENCIES, TOPUP_SCENARIOS, Scenario
+from payments.statuses import CURRENCIES, DOUBLE_DELIVERY, TOPUP_SCENARIOS, Scenario
 
 from . import crypto_invoices, flow, providers
 
@@ -117,7 +117,7 @@ def charge(payment_id, data):
                 "UPDATE charges SET state=?, debits=? WHERE payment_id=?",
                 (state, int(state == LedgerState.SUCCEEDED), payment_id),
             )
-            if row["scenario"] == Scenario.DUPLICATE:
+            if row["scenario"] in DOUBLE_DELIVERY:
                 connection.execute(
                     "INSERT INTO callbacks(event_id,payment_id,remaining,due) VALUES (?,?,2,?)",
                     (str(uuid.uuid4()), payment_id, time.time()),
@@ -132,7 +132,12 @@ def charge(payment_id, data):
             if result["state"] == LedgerState.DECLINED
             else HTTPStatus.OK
         )
-        return code, result, row["posts"] == 0 and row["scenario"] == Scenario.TIMEOUT
+        return (
+            code,
+            result,
+            row["posts"] == 0
+            and row["scenario"] in (Scenario.TIMEOUT, Scenario.EARLY_WEBHOOK),
+        )
 
 
 def lookup(payment_id):
@@ -282,9 +287,10 @@ def send_next():
                 remaining=event["remaining"] - 1,
                 status_code=response.status_code,
             )
+            immediate = payment["scenario"] == Scenario.EARLY_WEBHOOK
             connection.execute(
                 "UPDATE callbacks SET remaining=remaining-1,due=? WHERE event_id=?",
-                (time.time() + 1, event["event_id"]),
+                (time.time() + (0 if immediate else 1), event["event_id"]),
             )
             log_event(
                 log,
@@ -294,12 +300,14 @@ def send_next():
                 event_id=event["event_id"],
                 status_code=response.status_code,
             )
+            return immediate and event["remaining"] > 1
 
 
 def deliver():
     while True:
         try:
-            send_next()
+            if send_next():
+                continue
         except sqlite3.Error as error:
             log_event(log, logging.ERROR, *Events.WEBHOOK_LEDGER_FAILED, exc_info=True)
             sentry_sdk.capture_exception(error)

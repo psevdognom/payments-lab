@@ -23,6 +23,10 @@ class Scenario(TextChoices):
     ERROR = "5xx", "Первый запрос — 503"
     LIMIT = "rate_limit", "Первый запрос — 429"
     DUPLICATE = "duplicate", "Два одинаковых webhook"
+    EARLY_WEBHOOK = "early_webhook", "Два webhook до таймаута"
+
+
+DOUBLE_DELIVERY = (Scenario.DUPLICATE, Scenario.EARLY_WEBHOOK)
 
 
 class State(TextChoices):

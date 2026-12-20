@@ -62,3 +62,4 @@ def settle(payment, state):
     buyer.save(update_fields=["reserved"])
     merchant.available += payment.amount
     merchant.save(update_fields=["available"])
+    return buyer.available + buyer.reserved

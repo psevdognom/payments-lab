@@ -7,7 +7,7 @@ export const ErrorCode = Object.freeze({ IDEMPOTENCY_CONFLICT: 'idempotency_conf
 export const Role = Object.freeze({ BUYER: 'buyer', MERCHANT: 'merchant' })
 export const Operation = Object.freeze({ PAYMENTS: 'payments', TOPUPS: 'topups' })
 export const Scenario = Object.freeze({
-  SUCCESS: 'success', DECLINE: 'decline', TIMEOUT: 'timeout',
+  EARLY_WEBHOOK: 'early_webhook', SUCCESS: 'success', DECLINE: 'decline', TIMEOUT: 'timeout',
   ERROR: '5xx', LIMIT: 'rate_limit', DUPLICATE: 'duplicate',
 })
 export const PaymentState = Object.freeze({ UNKNOWN: 'unknown', REVIEW: 'review' })

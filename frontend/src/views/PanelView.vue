@@ -223,7 +223,15 @@ async function reconcile() {
           <template v-if="detail">
             <button type="button" class="flow-open" @click="openFlow(detail.id)">{{ common.paymentFlow }}</button>
             <p>{{ counterparty(detail) }} · {{ panel.states[detail.state] }} · {{ panelText.counts(detail.charges, detail.checks) }}</p>
-            <ol><li v-for="(entry, index) in detail.history" :key="index">{{ time(entry.created) }} · {{ entry.reason }}</li></ol>
+            <ol>
+              <li v-for="(entry, index) in detail.history" :key="index">
+                {{ time(entry.created) }} · {{ entry.reason }}
+                <div v-if="entry.buyer_balance_after != null">
+                  <strong>{{ panelText.debit }} −{{ money(detail.amount, detail.currency) }}</strong>
+                  <br>{{ panelText.after }} · {{ money(entry.buyer_balance_after, detail.currency) }}
+                </div>
+              </li>
+            </ol>
             <p v-if="detail.webhooks.length" class="muted">
               {{ detail.webhooks.map(hook => panelText.webhook(shortId(hook.event_id), hook.deliveries)).join(' / ') }}
             </p>

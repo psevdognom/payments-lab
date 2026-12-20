@@ -9,9 +9,34 @@ from django.conf import settings
 from django.core.cache import cache
 from django.core.management.base import BaseCommand, CommandError
 
+from payments.flow_codes import Action
 from payments.management.messages import CommandErrors, CommandText
-from payments.models import Profile, Role, Scenario, State
+from payments.models import FlowEvent, Profile, Role, Scenario, State
+from payments.provider_codes import Outcome
+from payments.statuses import DOUBLE_DELIVERY
 from payments.tasks import audit_client
+
+
+def early_webhook_complete(payment_id, view):
+    events = FlowEvent.objects.filter(payment_id=payment_id)
+    if not events.filter(action=Action.STALE).exists():
+        return False
+    actions = [Action.SETTLED, Action.DUPLICATE, Action.PSP_RESULT]
+    trace = list(
+        events.filter(action__in=actions)
+        .order_by("created", "pk")
+        .values_list("action", flat=True)
+    )
+    if (
+        trace != actions
+        or not events.filter(
+            action=Action.PSP_RESULT, data__result=Outcome.TIMEOUT
+        ).exists()
+        or view["checks"] != 0
+        or sum("buyer_balance_after" in entry for entry in view["history"]) != 1
+    ):
+        raise CommandError(CommandErrors.EARLY_WEBHOOK)
+    return True
 
 
 class Command(BaseCommand):
@@ -98,7 +123,7 @@ class Command(BaseCommand):
                 if view["state"] != expected:
                     continue
                 if (
-                    scenario == Scenario.DUPLICATE
+                    scenario in DOUBLE_DELIVERY
                     and sum(hook["deliveries"] for hook in view["webhooks"]) < 2
                 ):
                     continue
@@ -124,8 +149,12 @@ class Command(BaseCommand):
                     raise CommandError(
                         CommandErrors.NO_CHECK.format(operation=scenario)
                     )
-                if scenario == Scenario.DUPLICATE and len(view["webhooks"]) != 1:
+                if scenario in DOUBLE_DELIVERY and len(view["webhooks"]) != 1:
                     raise CommandError(CommandErrors.DUPLICATE_WEBHOOK)
+                if scenario == Scenario.EARLY_WEBHOOK and not early_webhook_complete(
+                    payment_id, view
+                ):
+                    continue
                 collection = audit_client().payments.audit
                 if collection.count_documents({"payment_id": payment_id}) != len(
                     view["history"]

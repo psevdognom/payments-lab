@@ -22,6 +22,7 @@ from .flow_codes import (
 )
 from .models import Job, Payment, Scenario, State, TopUpState
 from .provider_codes import DEFAULT_TOPUP_PROVIDER
+from .statuses import DOUBLE_DELIVERY
 
 PAGE_SIZE = 250
 TERMINAL = {State.SUCCEEDED, State.DECLINED, State.REVIEW, TopUpState.EXPIRED}
@@ -211,7 +212,9 @@ def report(operation, cursor):
     events.sort(key=lambda item: item["created"])
     now = timezone.now()
     pending = pending_jobs(operation, payment, now)
-    if operation.state not in TERMINAL:
+    if operation.state not in TERMINAL or (
+        payment and operation.scenario == Scenario.EARLY_WEBHOOK
+    ):
         calls = operation.flow_events.filter(
             action__in=[Action.PSP_REQUEST, Action.PSP_RESULT]
         )
@@ -232,7 +235,7 @@ def report(operation, cursor):
                 ),
             )
     pending.extend(callbacks)
-    if payment and not available and operation.scenario == Scenario.DUPLICATE:
+    if payment and not available and operation.scenario in DOUBLE_DELIVERY:
         if not operation.receipt_set.filter(deliveries__gte=2).exists():
             pending.append(
                 {

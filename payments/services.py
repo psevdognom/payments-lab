@@ -59,8 +59,9 @@ def _validate_transition(payment, state):
 def record(payment, state, reason, *, source=Node.WORKER):
     _validate_transition(payment, state)
     previous = payment.state
+    balance_after = None
     if payment.tracks_balance and state in FINAL:
-        balances.settle(payment, state)
+        balance_after = balances.settle(payment, state)
         paid = state == State.SUCCEEDED
         flow.record(
             payment,
@@ -74,7 +75,9 @@ def record(payment, state, reason, *, source=Node.WORKER):
         )
     payment.state = state
     payment.save()
-    entry = Entry.objects.create(payment=payment, state=state, reason=reason)
+    entry = Entry.objects.create(
+        payment=payment, state=state, reason=reason, buyer_balance_after=balance_after
+    )
     flow.transition(payment, source, entry, previous)
     flow.scheduled(
         Job.objects.create(payment=payment, kind=JobKind.AUDIT, entry=entry), source

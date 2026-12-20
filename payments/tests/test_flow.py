@@ -9,6 +9,7 @@ from io import StringIO
 from threading import Barrier
 from unittest.mock import Mock, patch
 
+import requests
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
@@ -22,6 +23,7 @@ from rest_framework.test import APIClient
 from payments import balances, services
 from payments.gateway import Result
 from payments.management.commands.relay import publish_one
+from payments.management.commands.smoke import early_webhook_complete
 from payments.models import (
     AccountBalance,
     Entry,
@@ -83,6 +85,44 @@ class APIContracts(PaymentFixtures):
         return self.api.post(
             "/api/payments/", self.payload, format="json", HTTP_IDEMPOTENCY_KEY=key
         )
+
+    def test_two_webhooks_before_timeout(self):
+        self.payload["scenario"] = "early_webhook"
+        payment_id = self.post().data["id"]
+        payment = Payment.objects.get(pk=payment_id)
+        event = dict(
+            event_id=uuid.uuid4(),
+            payment_id=payment.pk,
+            amount=payment.amount,
+            currency=payment.currency,
+            state=State.SUCCEEDED,
+        )
+
+        def delayed_charge(*args, **kwargs):
+            self.assertTrue(services.accept_event(event))
+            self.assertFalse(services.accept_event(event))
+            raise requests.ReadTimeout()
+
+        with self.captureOnCommitCallbacks(execute=True), patch(
+            "payments.gateway.requests.post", side_effect=delayed_charge
+        ):
+            services.execute(current(payment, JobKind.CHARGE).pk)
+        self.assertEqual(amounts(self.buyer), (12500, 0))
+        self.assertEqual(amounts(self.merchant), (12500, 0))
+        balances.fund(self.buyer, "RUB", 500)
+        url = f"/api/payments/{payment.pk}/"
+        detail = self.api.get(url).data
+        self.assertTrue(early_webhook_complete(payment.pk, detail))
+        self.assertEqual(
+            (detail["state"], detail["charges"], detail["checks"]),
+            (State.SUCCEEDED, 1, 0),
+        )
+        self.assertEqual([hook["deliveries"] for hook in detail["webhooks"]], [2])
+        paid = [row for row in detail["history"] if row["state"] == State.SUCCEEDED]
+        self.assertEqual([row["buyer_balance_after"] for row in paid], ["12500"])
+        self.api.force_login(self.merchant.user)
+        history = self.api.get(url).data["history"]
+        self.assertFalse(any("buyer_balance_after" in row for row in history))
 
     def test_replay_and_conflict(self):
         first = self.post()

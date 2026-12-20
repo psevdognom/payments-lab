@@ -265,7 +265,7 @@ class AccountAccess(PaymentFixtures):
         self.assertIsNone(empty["success_rate"])
         self.assertEqual(empty["total"], 0)
 
-    def test_demo_orders_cover_all_scenarios_and_pairs(self):
+    def test_demo_orders_preserve_v1_scenarios_and_pairs(self):
         from collections import Counter
 
         buyers = list(range(5))
@@ -275,8 +275,12 @@ class AccountAccess(PaymentFixtures):
         self.assertEqual(
             Counter(row["scenario"] for row in rows),
             {
-                scenario: 20 if scenario == Scenario.DECLINE else 16
-                for scenario in Scenario.values
+                Scenario.DECLINE: 20,
+                Scenario.SUCCESS: 16,
+                Scenario.TIMEOUT: 16,
+                Scenario.ERROR: 16,
+                Scenario.LIMIT: 16,
+                Scenario.DUPLICATE: 16,
             },
         )
         self.assertEqual(

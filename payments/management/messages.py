@@ -10,7 +10,7 @@ class CommandText:
     )
     TIMEOUT = "Время ожидания результатов в секундах"
     ACCOUNTS_ONLY = "Создаёт аккаунты без отправки платежей"
-    SMOKE = "Создаёт шесть тестовых платежей и проверяет весь стек"
+    SMOKE = "Создаёт семь тестовых платежей и проверяет весь стек"
 
     CREDENTIALS = "{username} {password} {profile_id}"
     BALANCE = "{username} {currency} · Доступно: {available}"
@@ -43,5 +43,6 @@ class CommandErrors:
     PANEL_UNAVAILABLE = "Вход покупателя, панель или кэш счётчика недоступны"
     IDEMPOTENCY = "Нарушен контракт идемпотентности"
     COUNTER_MISMATCH = "{scenario}: расходятся счётчики PSP {ledger}"
+    EARLY_WEBHOOK = "Ожидались одно списание и дубль webhook до таймаута без сверки"
     DUPLICATE_WEBHOOK = "Повторный webhook не распознан"
     TIMEOUT = "Истекло время ожидания: {payments}"

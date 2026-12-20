@@ -857,9 +857,14 @@ class PaymentDetailAPIView(APIView):
             pk=payment_id,
         )
         data = PaymentView(payment).data
-        data["history"] = list(
-            payment.entries.order_by("id").values("state", "reason", "created")
-        )
+        fields = ["state", "reason", "created"]
+        if is_lab_admin(request.user) or payment.buyer_id == request.user.profile.pk:
+            fields.append("buyer_balance_after")
+        data["history"] = list(payment.entries.order_by("id").values(*fields))
+        for entry in data["history"]:
+            balance = entry.pop("buyer_balance_after", None)
+            if balance is not None:
+                entry["buyer_balance_after"] = str(balance)
         data["webhooks"] = list(
             payment.receipt_set.order_by("created").values("event_id", "deliveries")
         )
