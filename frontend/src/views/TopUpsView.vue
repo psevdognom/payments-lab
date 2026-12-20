@@ -9,6 +9,7 @@ import { dateTime, money, shortId, time } from '../format'
 import { common, titles } from '../messages/common'
 import { errors } from '../messages/errors'
 import { topUpText } from '../messages/topups'
+import { requestBurst } from '../requestBurst'
 import { usePolling } from '../usePolling'
 import CryptoInvoice from '../components/CryptoInvoice.vue'
 import FlowDialog from '../components/FlowDialog.vue'
@@ -34,6 +35,14 @@ const amount = ref(12500)
 const currency = ref('')
 const method = ref(Provider.PAYPAL)
 const caseIndex = ref(0)
+const cases = computed(() => lab ? [
+  ...options.value.cases,
+  ...[2, 32].map(count => ({
+    scenario: Scenario.SUCCESS, fault: BrokerFault.NONE, count,
+    label: count === 2 ? topUpText.double : topUpText.burst,
+    help: topUpText.burstHelp(count, !administrator),
+  })),
+] : options.value.cases)
 const asset = computed(() => options.value?.crypto_networks[method.value] ? method.value : '')
 const provider = computed(() => asset.value ? Provider.CRYPTO : method.value)
 const network = ref('')
@@ -145,9 +154,25 @@ function refresh() {
   detailPoll.refresh()
 }
 
-function postOrder(body, orderKey) {
+async function panelCache() {
+  try {
+    const { data } = await request('/api/panel/', { signal: controller.signal })
+    return data.cache.result
+  } catch {
+    return topUpText.cacheError
+  }
+}
+
+function postOrder(body, orderKey, count = 1) {
   if (administrator) body.buyer_id = buyer.value
-  return traceSubmission(body, () => request(endpoint, { body, key: orderKey, signal: controller.signal }))
+  const send = () => request(endpoint, { body, key: orderKey, signal: controller.signal })
+  if (count === 1) return traceSubmission(body, send)
+  return traceSubmission(body, async () => {
+    const before = administrator ? null : await panelCache()
+    const response = await requestBurst(count, send)
+    if (!administrator) response.burst.cache = [before, await panelCache()]
+    return response
+  })
 }
 
 async function createTopUp() {
@@ -156,17 +181,20 @@ async function createTopUp() {
   result.value = topUpText.sending
   const activeBuyer = buyer.value
   const body = { amount: amount.value, currency: currency.value, provider: provider.value }
+  let count = 1
   if (provider.value === Provider.CRYPTO) {
     Object.assign(body, { scenario: Scenario.SUCCESS, broker_fault: BrokerFault.NONE, crypto_asset: asset.value, crypto_network: network.value })
   } else {
-    const { scenario, fault } = options.value.cases[caseIndex.value]
+    const { scenario, fault, count: requests } = cases.value[caseIndex.value]
+    count = requests || 1
     Object.assign(body, { scenario, broker_fault: fault })
   }
   try {
-    const { data, status } = await postOrder(body, key.value)
+    const { data, status, burst } = await postOrder(body, key.value, count)
     if (controller.signal.aborted || activeBuyer !== buyer.value) return
     key.value = crypto.randomUUID()
-    result.value = (status === HttpStatus.CREATED ? topUpText.created : topUpText.exists) + ' · ' + data.id
+    result.value = burst ? topUpText.burstResult(burst, data.id)
+      : (status === HttpStatus.CREATED ? topUpText.created : topUpText.exists) + ' · ' + data.id
     await selectItem(data.id)
     refresh()
   } catch (error) {
@@ -277,7 +305,7 @@ async function replay(conflict) {
 
               <fieldset v-else class="topup-cases">
                 <legend>{{ lab ? topUpText.testCase : common.scenario }} · {{ options.providers[provider] }}</legend>
-                <label v-for="(item, index) in options.cases" :key="item.scenario + item.fault" class="topup-case">
+                <label v-for="(item, index) in cases" :key="item.count || item.scenario + item.fault" class="topup-case">
                   <input v-model="caseIndex" type="radio" name="scenario" :value="index">
                   <span><strong>{{ item.label }}</strong><small>{{ item.help }}</small></span>
                 </label>

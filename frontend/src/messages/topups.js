@@ -13,6 +13,16 @@ export const topUpText = {
   amountUnits: 'В копейках или центах',
   crypto: 'Криптовалюты',
   testCase: 'Вариант проверки',
+  double: 'Двойной запрос',
+  burst: 'Высокая нагрузка · 32 запроса',
+  burstHelp: (count, cache) => count + ' параллельных POST с одним Idempotency-Key. Ожидается одна заявка.'
+    + (cache ? ' До и после серии проверим кэш панели в Redis.' : ''),
+  cacheError: 'ошибка чтения',
+  burstResult: ({ valid, created, repeated, ids, errors, rps, cache }, id) => [
+    valid ? 'Проверка пройдена' : 'Результат отличается от ожидаемого',
+    '201 × ' + created, '200 × ' + repeated, 'Ошибок ' + errors, 'Разных UUID ' + ids,
+    rps + ' RPS', cache && 'Redis (панель) ' + cache.join(' → '), id,
+  ].filter(Boolean).join(' · '),
   newKey: 'Ключ новой заявки',
   keyHeader: 'Idempotency-Key',
   create: 'Создать пополнение',
