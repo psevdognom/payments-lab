@@ -2,7 +2,14 @@ import { Action, PendingKind } from './flowCodes.js'
 
 const services = {
   client: 'Браузер', web: 'Django API', postgres: 'PostgreSQL', relay: 'Relay', rabbit: 'RabbitMQ',
-  audit: 'Audit worker', redis: 'Redis', sqlite: 'SQLite', worker: 'Celery', mongo: 'MongoDB',
+  paymentsQueue: 'RabbitMQ · payments', auditQueue: 'RabbitMQ · audit',
+  audit: 'Audit worker', redis: 'Redis', sqlite: 'SQLite', worker: 'Payments worker', mongo: 'MongoDB',
+}
+
+export function flowNodes({ source, target, data }) {
+  const queue = data?.queue
+  const broker = queue === 'payments' || queue === 'audit' ? queue + 'Queue' : 'rabbit'
+  return [source, target].map(node => node === 'rabbit' ? broker : node)
 }
 
 const actions = {
@@ -89,6 +96,7 @@ export function flowLabels(provider) {
     if (job.kind === PendingKind.PSP) return job.method + ' ' + job.route + ' · ждём ответ'
     if (job.kind === PendingKind.CONFIRMATIONS) return label + ' ' + job.confirmations + '/' + job.required
     if (stageLabels[job.stage]) label += ' · ' + stageLabels[job.stage]
+    if (job.queue) label += ' · ' + job.queue
     if (job.remaining) label += ' × ' + job.remaining
     if (seconds > 0 && !activeStages.includes(job.stage)) label += ' · ' + seconds + ' с'
     return label
@@ -107,7 +115,8 @@ export function flowLabels(provider) {
     return event.data.message || labels[event.action]?.[1] || event.data.reason
   }
 
-  function route({ source, target }) {
+  function route(event) {
+    const [source, target] = flowNodes(event)
     return names[source] + (source === target ? '' : ' → ' + names[target])
   }
 

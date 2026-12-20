@@ -39,3 +39,15 @@ test('flow labels preserve the provider, pending job stage and countdown', () =>
   assert.equal(labels.waitText({ ...job, stage: 'broker_wait' }, 0), 'Проверка · повтор публикации · 5 с')
   assert.equal(labels.waitText({ ...job, stage: 'published' }, 0), 'Проверка · в очереди')
 })
+
+test('flow routes distinguish publishing from delivery for each RabbitMQ queue', () => {
+  const labels = flowLabels('PSP')
+  for (const [queue, target, worker] of [['payments', 'worker', 'Payments worker'], ['audit', 'audit', 'Audit worker']]) {
+    const data = { queue }
+    assert.equal(labels.route({ source: 'relay', target: 'rabbit', data }), 'Relay → RabbitMQ · ' + queue)
+    assert.equal(labels.route({ source: 'rabbit', target, data }), 'RabbitMQ · ' + queue + ' → ' + worker)
+    assert.equal(labels.route({ source: target, target, data }), worker)
+    assert.equal(labels.waitText({ kind: 'audit', stage: 'published', queue }, 0), 'Аудит · в очереди · ' + queue)
+  }
+  assert.equal(labels.route({ source: 'relay', target: 'rabbit' }), 'Relay → RabbitMQ')
+})

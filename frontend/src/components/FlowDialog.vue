@@ -4,7 +4,7 @@ import { panelActivity, request, url } from '../api'
 import { Asset, HttpStatus, Operation } from '../codes'
 import { Action, FlowOutcome, Playback, Service, Tab } from '../flowCodes'
 import { money, shortId } from '../format'
-import { clock, flowLabels } from '../flowLabels'
+import { clock, flowLabels, flowNodes } from '../flowLabels'
 import { common } from '../messages/common'
 import { flowText, symbols, tabs } from '../messages/flow'
 import FlowMap from './FlowMap.vue'
@@ -50,7 +50,7 @@ const provider = computed(() => operation.value?.provider_name || props.provider
 const network = computed(() => props.networkLabels?.[operation.value?.crypto_network])
 const labels = computed(() => flowLabels(provider.value))
 const activity = computed(() => topup ? [] : Object.values(panelActivity.value))
-const visited = computed(() => new Set([...rows.value, ...activity.value].flatMap(e => [e.source, e.target])))
+const visited = computed(() => new Set([...rows.value, ...activity.value].flatMap(flowNodes)))
 const pending = computed(() => snapshot.value?.pending ?? [])
 const trace = computed(() => ({ operation_id: props.run.id, ...current.value }))
 const details = computed(() => ({ operation_id: props.run.id, ...current.value?.data }))
@@ -91,7 +91,7 @@ function inspect(row) {
   tab.value = row.action === Action.REDIS ? Tab.INFO : Tab.DATA
 }
 function service(name) {
-  const match = rows.value.findLast(row => [row.source, row.target].includes(name))
+  const match = rows.value.findLast(row => flowNodes(row).includes(name))
   if (match) select(match)
   else if (name === Service.REDIS) inspect(activity.value.at(-1) || {
     id: Service.REDIS, source: Service.REDIS, target: Service.REDIS, action: Action.REDIS, data: {},

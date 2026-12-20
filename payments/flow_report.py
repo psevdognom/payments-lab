@@ -164,6 +164,7 @@ def pending_jobs(operation, payment, now):
                 job_id=job.pk,
                 generation=job.generation,
                 kind=job.kind,
+                queue=job.queue,
                 source=source,
                 target=target,
                 stage=stage,

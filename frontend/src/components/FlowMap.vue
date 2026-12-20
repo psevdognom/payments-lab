@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onMounted, onScopeDispose, ref } from 'vue'
+import { flowNodes } from '../flowLabels'
 import { Service } from '../flowCodes'
 import { flowText } from '../messages/flow'
 
@@ -12,17 +13,17 @@ onMounted(() => media.addEventListener('change', resize))
 onScopeDispose(() => media.removeEventListener('change', resize))
 
 const desktop = {
-  client: [90, 59], web: [278, 59], postgres: [466, 59], relay: [654, 59], rabbit: [842, 59], audit: [1030, 59],
+  client: [90, 59], web: [278, 59], postgres: [466, 59], relay: [654, 59], auditQueue: [842, 59], paymentsQueue: [842, 171], audit: [1030, 59],
   redis: [90, 171], sqlite: [278, 171], psp: [466, 171], worker: [654, 171], mongo: [1030, 171],
 }
 const mobile = {
   client: [84, 40], web: [256, 40], redis: [428, 40], postgres: [256, 126], relay: [428, 126],
-  sqlite: [84, 212], psp: [84, 126], worker: [256, 212], rabbit: [428, 212],
-  mongo: [256, 298], audit: [428, 298],
+  sqlite: [84, 212], psp: [84, 126], worker: [256, 212], paymentsQueue: [428, 212], auditQueue: [428, 298],
+  mongo: [84, 298], audit: [256, 298],
 }
 const coords = computed(() => compact.value ? mobile : desktop)
-const links = ['client:web', 'web:postgres', 'web:redis', 'postgres:relay', 'relay:rabbit', 'rabbit:worker',
-  'rabbit:audit', 'audit:mongo', 'worker:postgres', 'worker:psp', 'psp:sqlite', 'psp:web']
+const links = ['client:web', 'web:postgres', 'web:redis', 'postgres:relay', 'relay:paymentsQueue',
+  'paymentsQueue:worker', 'relay:auditQueue', 'auditQueue:audit', 'audit:mongo', 'worker:postgres', 'worker:psp', 'psp:sqlite', 'psp:web']
 const symbols = {
   client: 'M2 3h20v14H2z M12 17v4 M7 21h10',
   web: 'M7 6l-5 6 5 6m10-12 5 6-5 6m-4-15-2 18',
@@ -35,22 +36,36 @@ const symbols = {
 }
 function path(pair) {
   const [a, b] = pair.split(':')
+  if (!coords.value[a] || !coords.value[b]) return ''
+  if (!compact.value && pair === 'relay:paymentsQueue') return 'M654 85 V115 H842 V143'
+  if (compact.value && pair === 'relay:auditQueue') return 'M501 126 H520 V298 H503'
   const [x, y] = coords.value[a]
   const [endX, endY] = coords.value[b]
+  if (pair.includes('Queue')) {
+    const dx = Math.sign(endX - x)
+    const dy = Math.sign(endY - y)
+    return `M${x + dx * 73} ${y + dy * 26} L${endX - dx * 75} ${endY - dy * 28}`
+  }
   if (!compact.value && pair === 'audit:postgres') return 'M1030 59 V10 H466 V59'
-  if (compact.value && pair === 'audit:postgres') return 'M428 298 H341 V126 H256'
+  if (compact.value && pair === 'audit:postgres') return 'M256 298 H341 V126 H256'
   return 'M' + x + ' ' + y + ' L' + endX + ' ' + endY
 }
+const activeNodes = computed(() => props.event ? flowNodes(props.event) : [])
 const active = computed(() => {
-  const step = props.event
-  return step && step.source !== step.target ? path(step.source + ':' + step.target) : ''
+  const [source, target] = activeNodes.value
+  return source !== target ? path(source + ':' + target) : ''
 })
 </script>
 
 <template>
   <div class="service-map" :data-outcome="event?.outcome">
-    <svg :viewBox="compact ? '0 0 512 338' : '0 0 1120 230'" :aria-label="flowText.map">
-      <path v-for="link in links" :key="link" :d="path(link)" fill="none" stroke="#3c6662" stroke-width="2" />
+    <svg :viewBox="compact ? '0 0 534 338' : '0 0 1120 230'" :aria-label="flowText.map">
+      <defs>
+        <marker id="queue-arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+          <path d="M0 0 L10 5 L0 10 Z" fill="#8fc8bd" />
+        </marker>
+      </defs>
+      <path v-for="link in links" :marker-end="link.includes('Queue') ? 'url(#queue-arrow)' : undefined" :key="link" :d="path(link)" fill="none" stroke="#3c6662" stroke-width="2" />
       <g v-if="active" :key="event.id">
         <path :d="active" fill="none" stroke="var(--beam)" stroke-width="2.5" />
         <path class="flow-packet" :d="active" pathLength="100" stroke="var(--beam)" fill="none"
@@ -59,15 +74,19 @@ const active = computed(() => {
       </g>
       <g v-for="([x,y], name) in coords" :key="name"
          :transform="'translate(' + x + ' ' + y + ')'" class="service-node"
-         :class="{ used: visited.has(name), active: [event?.source, event?.target].includes(name) }"
+         :class="{ used: visited.has(name), active: activeNodes.includes(name) }"
          :role="visited.has(name) || name === Service.REDIS ? 'button' : undefined"
          :tabindex="visited.has(name) || name === Service.REDIS ? 0 : undefined"
          :aria-label="services[name]" @click="$emit('select', name)" @keydown.enter.prevent="$emit('select', name)"
          @keydown.space.prevent="$emit('select', name)">
         <rect x="-73" y="-26" width="146" height="52" rx="10"/>
-        <path :d="symbols[name] || symbols.db" transform="translate(-62 -11) scale(.89)" stroke="currentColor"
+        <path :d="name.endsWith('Queue') ? symbols.rabbit : symbols[name] || symbols.db" transform="translate(-62 -11) scale(.89)" stroke="currentColor"
               stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" fill="none" />
-        <text fill="currentColor" x="12" y="5" text-anchor="middle"
+        <text v-if="name.endsWith('Queue')" fill="currentColor" text-anchor="middle">
+          <tspan x="13" y="-5" font-size="12">RabbitMQ</tspan>
+          <tspan x="13" y="14" font-family="monospace">{{ name === 'auditQueue' ? 'audit' : 'payments' }}</tspan>
+        </text>
+        <text v-else fill="currentColor" x="12" y="5" text-anchor="middle"
           :font-size="services[name].length > 11 ? 12 : undefined">{{ services[name] }}</text>
       </g>
     </svg>
