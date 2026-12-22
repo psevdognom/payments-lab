@@ -72,13 +72,12 @@ def read(db, operation, identifier, cursor):
         (operation, identifier, cursor),
     )
     result = [{**dict(row), "data": json.loads(row["data"])} for row in events]
-    callbacks = []
-    if operation == Operation.PAYMENTS:
-        callbacks = [
-            dict(row)
-            for row in db.execute(
-                "SELECT event_id,remaining,due FROM callbacks WHERE payment_id=? AND remaining>0",
-                (identifier,),
-            )
-        ]
+    column = "payment_id" if operation == Operation.PAYMENTS else "topup_id"
+    callbacks = [
+        dict(row)
+        for row in db.execute(
+            f"SELECT event_id,remaining,due FROM callbacks WHERE {column}=? AND remaining>0",
+            (identifier,),
+        )
+    ]
     return {"events": result, "callbacks": callbacks}

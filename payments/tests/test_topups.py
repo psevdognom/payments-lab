@@ -245,7 +245,7 @@ class TopUpAPI(PaymentFixtures):
             ("amount", 0),
             ("amount", 10**12 + 1),
             ("currency", "ZZZ"),
-            ("scenario", "duplicate"),
+            ("scenario", "early_webhook"),
             ("provider", "unsupported"),
         ):
             original = self.details
@@ -265,6 +265,8 @@ class TopUpAPI(PaymentFixtures):
         self.assertEqual(
             {item["fault"] for item in lab["cases"]}, {"none", "submit", "verify"}
         )
+        self.assertNotIn("duplicate", [item["scenario"] for item in page["cases"]])
+        self.assertIn("duplicate", [item["scenario"] for item in lab["cases"]])
         for data in (page, lab):
             self.assertEqual(
                 set(data["providers"]), {"mock", "skrill", "wise", "paypal", "crypto"}
@@ -353,6 +355,47 @@ class TopUpWorker(PaymentFixtures):
         return topups.create_topup(
             key, 100, currency, scenario, buyer=self.buyer, provider=provider
         )[0]
+
+    def test_two_signed_webhooks_and_one_verified_credit(self):
+        api = APIClient()
+        replies = []
+
+        def deliver(url, *, data, headers, timeout):
+            response = api.generic(
+                "POST",
+                "/api/webhooks/psp/",
+                data,
+                content_type=headers["Content-Type"],
+                HTTP_X_TIMESTAMP=headers["X-Timestamp"],
+                HTTP_X_SIGNATURE=headers["X-Signature"],
+            )
+            self.assertEqual(response.status_code, 200, response.data)
+            replies.append(response.data)
+            return Mock(status_code=200)
+
+        topup = self.create(Scenario.DUPLICATE, provider="paypal")
+        before = amounts(self.buyer)
+        consume.run(topup.job.pk)
+        with patch.object(server.requests, "post", side_effect=deliver):
+            server.send_next()
+        self.assertEqual(amounts(self.buyer), before)
+        self.assertEqual(replies, [{"duplicate": False}])
+        consume.run(topup.job.pk)
+        with closing(server.connect()) as db, db:
+            report = server.flow.read(db, "topups", str(topup.pk), 0)
+            self.assertEqual([c["remaining"] for c in report["callbacks"]], [1])
+            db.execute("UPDATE callbacks SET due=0 WHERE topup_id=?", (str(topup.pk),))
+        with patch.object(server.requests, "post", side_effect=deliver):
+            server.send_next()
+        self.assertEqual(replies, [{"duplicate": False}, {"duplicate": True}])
+        self.assertEqual(amounts(self.buyer), (before[0] + 100, before[1]))
+        self.assertEqual(topup.steps.filter(kind="credit").count(), 1)
+        api.force_login(self.buyer.user)
+        detail = api.get(f"{URL}{topup.pk}/").json()
+        self.assertEqual(
+            detail["webhooks"],
+            [{"event_id": str(topup.receipts.get().pk), "deliveries": 2}],
+        )
 
     def test_success_decline_and_lost_response_through_http(self):
         self.check_scenarios("mock")
@@ -1136,6 +1179,24 @@ class ConcurrentTopUp(TransactionTestCase):
             first = pool.submit(run)
             second = pool.submit(run)
             return first.result(timeout=10), second.result(timeout=10)
+
+    def test_concurrent_webhooks_share_one_receipt_and_wait_for_verification(self):
+        buyer = account("webhook-buyer", Role.BUYER)
+        topup, _ = topups.create_topup(
+            "webhook", 100, "RUB", Scenario.DUPLICATE, buyer=buyer
+        )
+        event = {
+            "event_id": uuid.uuid4(),
+            "topup_id": topup.pk,
+            "amount": topup.amount,
+            "currency": topup.currency,
+            "state": TopUpState.SUCCEEDED,
+        }
+        results = self.concurrently(lambda: topups.accept_event(event))
+        self.assertCountEqual(results, [True, False])
+        self.assertEqual(topup.receipts.get().deliveries, 2)
+        self.assertFalse(topup.steps.filter(kind="credit").exists())
+        self.assertFalse(AccountBalance.objects.filter(profile=buyer).exists())
 
     def test_concurrent_create_and_confirmation_are_applied_once(self):
         buyer = account("concurrent", Role.BUYER)

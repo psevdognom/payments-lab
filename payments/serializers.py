@@ -147,9 +147,17 @@ class PaymentView(serializers.ModelSerializer):
         ]
 
 
-class Callback(serializers.Serializer):
+class EventData(serializers.Serializer):
     event_id = serializers.UUIDField()
-    payment_id = serializers.UUIDField()
     amount = serializers.IntegerField(min_value=1, max_value=10**12)
     currency = serializers.ChoiceField(choices=CURRENCIES)
     state = serializers.ChoiceField(choices=[State.SUCCEEDED, State.DECLINED])
+
+
+class Callback(EventData):
+    payment_id = serializers.UUIDField()
+
+
+class TopUpCallback(EventData):
+    topup_id = serializers.UUIDField()
+    state = serializers.ChoiceField(choices=[State.SUCCEEDED])

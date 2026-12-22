@@ -239,8 +239,9 @@ def report(operation, cursor):
                 ),
             )
     pending.extend(callbacks)
-    if payment and not available and operation.scenario in DOUBLE_DELIVERY:
-        if not operation.receipt_set.filter(deliveries__gte=2).exists():
+    if not available and operation.scenario in DOUBLE_DELIVERY:
+        receipts = operation.receipt_set if payment else operation.receipts
+        if not receipts.filter(deliveries__gte=2).exists():
             pending.append(
                 {
                     "kind": PendingKind.WEBHOOK,

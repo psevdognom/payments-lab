@@ -342,6 +342,10 @@ async function replay(conflict) {
                 <dt>{{ common.status }} {{ detail.provider_name }}</dt><dd class="code">{{ detail.provider_status }}</dd>
               </template>
               <dt>{{ common.scenario }}</dt><dd>{{ scenarioLabel(detail) }}</dd>
+              <template v-for="hook in detail.webhooks" :key="hook.event_id">
+                <dt>{{ topUpText.webhook(hook.deliveries) }}</dt>
+                <dd class="code">{{ hook.event_id }}</dd>
+              </template>
               <dt>{{ common.uuid }}</dt><dd class="code">{{ detail.id }}</dd>
               <dt>{{ topUpText.key }}</dt><dd class="code">{{ detail.key }}</dd>
             </dl>

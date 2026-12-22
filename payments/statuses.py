@@ -102,4 +102,9 @@ class TransferOutcome(StrEnum):
 
 
 CURRENCIES = ("UAH", "USD", "EUR", "RUB")
-TOPUP_SCENARIOS = (Scenario.SUCCESS, Scenario.DECLINE, Scenario.TIMEOUT)
+TOPUP_SCENARIOS = (
+    Scenario.SUCCESS,
+    Scenario.DECLINE,
+    Scenario.TIMEOUT,
+    Scenario.DUPLICATE,
+)

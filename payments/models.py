@@ -158,6 +158,12 @@ class CryptoInvoice(models.Model):
         return crypto.destination(self.topup_id, self.network)
 
 
+class TopUpReceipt(models.Model):
+    event_id = models.UUIDField(primary_key=True)
+    topup = models.ForeignKey(TopUp, on_delete=models.CASCADE, related_name="receipts")
+    deliveries = models.PositiveIntegerField(default=1)
+
+
 class TopUpStep(models.Model):
     Kind = TopUpStepKind
 

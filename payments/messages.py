@@ -108,6 +108,14 @@ TOPUP_CASES = (
         "Ответ на POST теряется. Воркер проверяет поступление отдельным GET.",
     ),
 )
+TOPUP_WEBHOOK_CASES = (
+    (
+        Scenario.DUPLICATE,
+        BrokerFault.NONE,
+        Scenario.DUPLICATE.label,
+        "Провайдер дважды отправит одно событие. Проверьте две доставки в карточке и одно зачисление после сверки.",
+    ),
+)
 TOPUP_BROKER_CASES = (
     (
         Scenario.SUCCESS,

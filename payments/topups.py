@@ -19,6 +19,7 @@ from .models import (
     Job,
     Scenario,
     TopUp,
+    TopUpReceipt,
     TopUpState,
     TopUpStep,
 )
@@ -133,6 +134,37 @@ def create_topup(
             )
         )
     return topup, created
+
+
+@transaction.atomic
+def accept_event(data):
+    # Only verification can credit a top-up, even if the notification arrives first.
+    topup = TopUp.objects.select_for_update().get(pk=data["topup_id"])
+    if (
+        topup.scenario != Scenario.DUPLICATE
+        or topup.amount != data["amount"]
+        or topup.currency != data["currency"]
+        or data["state"] != TopUpState.SUCCEEDED
+    ):
+        raise Conflict(Errors.PSP_DETAILS_MISMATCH)
+    receipt, fresh = TopUpReceipt.objects.get_or_create(
+        event_id=data["event_id"], defaults={"topup": topup}
+    )
+    if receipt.topup_id != topup.pk:
+        raise Conflict(Errors.EVENT_MISMATCH)
+    if not fresh:
+        receipt.deliveries += 1
+        receipt.save(update_fields=["deliveries"])
+    flow.record(
+        topup,
+        Node.WEB,
+        Node.POSTGRES,
+        Action.RECEIPT if fresh else Action.DUPLICATE,
+        event_id=str(receipt.pk),
+        deliveries=receipt.deliveries,
+        state=data["state"],
+    )
+    return fresh
 
 
 @transaction.atomic

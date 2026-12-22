@@ -48,7 +48,14 @@ from . import (
 from .errors import ErrorCode, Errors
 from .flow_codes import Action, FlowOutcome, Idempotency, Node
 from .forms import ProfileForm, StatisticsFilter
-from .messages import TOPUP_BROKER_CASES, TOPUP_CASES, Labels, PaymentText, TopUpText
+from .messages import (
+    TOPUP_BROKER_CASES,
+    TOPUP_CASES,
+    TOPUP_WEBHOOK_CASES,
+    Labels,
+    PaymentText,
+    TopUpText,
+)
 from .models import (
     AccountBalance,
     BrokerFault,
@@ -70,6 +77,7 @@ from .serializers import (
     AdminTopUpOrder,
     BuyerSelection,
     Callback,
+    TopUpCallback,
     Order,
     PaymentView,
     SimulatedTransfer,
@@ -410,9 +418,12 @@ class TopUpOptionsAPIView(SPAAPIView):
                         "help": help_text,
                     }
                     for scenario, fault, label, help_text in TOPUP_CASES
-                    + (TOPUP_BROKER_CASES if lab else ())
+                    + (TOPUP_WEBHOOK_CASES + TOPUP_BROKER_CASES if lab else ())
                 ],
-                "scenarios": {value: label for value, _, label, _ in TOPUP_CASES},
+                "scenarios": {
+                    value: label
+                    for value, _, label, _ in TOPUP_CASES + TOPUP_WEBHOOK_CASES
+                },
                 "providers": TOPUP_PROVIDER_LABELS,
                 "crypto_asset_labels": crypto.ASSET_LABELS,
                 "crypto_networks": crypto.NETWORKS_BY_ASSET,
@@ -739,6 +750,8 @@ class TopUpDetailAPIView(APIView):
         topup = get_object_or_404(rows, buyer=buyer, pk=topup_id)
         data = TopUpView(topup).data
         data["key"] = topup.key
+        if topup.scenario == Scenario.DUPLICATE:
+            data["webhooks"] = list(topup.receipts.values("event_id", "deliveries"))
         data["history"] = topup.history
         for step in data["history"]:
             step["reason"] = topup.display_reason(step["reason"])
@@ -998,10 +1011,15 @@ class PSPWebhookAPIView(APIView):
                 reason=ErrorCode.INVALID_SIGNATURE,
             )
             return Response(status=HTTPStatus.FORBIDDEN)
-        form = Callback(data=request.data)
+        is_topup = isinstance(request.data, dict) and "topup_id" in request.data
+        if is_topup and "payment_id" in request.data:
+            return Response(status=HTTPStatus.BAD_REQUEST)
+        form = (TopUpCallback if is_topup else Callback)(data=request.data)
         form.is_valid(raise_exception=True)
+        field = "topup_id" if is_topup else "payment_id"
+        ref = {field: form.validated_data[field]}
         flow.record(
-            {"payment_id": form.validated_data["payment_id"]},
+            ref,
             Node.PSP,
             Node.WEB,
             Action.WEBHOOK,
@@ -1012,12 +1030,12 @@ class PSPWebhookAPIView(APIView):
             route="/api/webhooks/psp/",
         )
         try:
-            fresh = services.accept_event(form.validated_data)
-        except Payment.DoesNotExist:
+            fresh = (topups if is_topup else services).accept_event(form.validated_data)
+        except (Payment.DoesNotExist, TopUp.DoesNotExist):
             return Response(status=HTTPStatus.NOT_FOUND)
         except services.Conflict as error:
             flow.record(
-                {"payment_id": form.validated_data["payment_id"]},
+                ref,
                 Node.WEB,
                 Node.PSP,
                 Action.WEBHOOK_CONFLICT,
@@ -1030,7 +1048,7 @@ class PSPWebhookAPIView(APIView):
                 logging.WARNING,
                 *Events.WEBHOOK_CONFLICT,
                 event_id=str(form.validated_data["event_id"]),
-                payment_id=str(form.validated_data["payment_id"]),
+                **{field: str(ref[field])},
                 state=str(form.validated_data["state"]),
                 reason=str(error),
             )

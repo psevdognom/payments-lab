@@ -2,6 +2,7 @@ import { InvoiceStatus } from '../codes.js'
 
 export const topUpText = {
   intro: name => `Тестовые операции${name !== null ? ' для ' + name : ''} · без реальных переводов`,
+  webhook: deliveries => `Webhook · доставок ${deliveries}`,
   all: 'Все пополнения',
   loading: 'Загрузка пополнений…',
   noBuyers: 'Нет активных покупателей',

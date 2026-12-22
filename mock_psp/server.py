@@ -71,6 +71,11 @@ def initialize():
             );
         """)
         connection.execute("BEGIN IMMEDIATE")
+        if not any(
+            c["name"] == "topup_id"
+            for c in connection.execute("PRAGMA table_info(callbacks)")
+        ):
+            connection.execute("ALTER TABLE callbacks ADD COLUMN topup_id TEXT")
         columns = connection.execute("PRAGMA table_info(topups)")
         if not any(column["name"] == "provider" for column in columns):
             connection.execute(
@@ -174,6 +179,11 @@ def submit_topup(topup_id, data):
                 "VALUES (?,?,?,?,?,?,?)",
                 (topup_id, *details, state, providers.reference(provider)),
             )
+            if data["scenario"] == Scenario.DUPLICATE:
+                connection.execute(
+                    "INSERT INTO callbacks(event_id,topup_id,remaining,due) VALUES (?,?,2,?)",
+                    (str(uuid.uuid4()), topup_id, time.time()),
+                )
         else:
             if details != (
                 row["amount"],
@@ -218,10 +228,14 @@ def send_next():
         ).fetchone()
         if not event:
             return
-        _, payment = lookup(event["payment_id"])
+        if event["topup_id"]:
+            operation, id_field, fetch = Operation.TOPUPS, "topup_id", lookup_topup
+        else:
+            operation, id_field, fetch = Operation.PAYMENTS, "payment_id", lookup
+        order_id = event[id_field]
+        _, order = fetch(order_id)
         payload = {
-            field: payment[field]
-            for field in ("payment_id", "amount", "currency", "state")
+            field: order[field] for field in (id_field, "amount", "currency", "state")
         }
         payload["event_id"] = event["event_id"]
         body = json.dumps(payload, separators=(",", ":")).encode()
@@ -231,15 +245,15 @@ def send_next():
         ).hexdigest()
         flow.record(
             LEDGER,
-            Operation.PAYMENTS,
-            event["payment_id"],
+            operation,
+            order_id,
             Action.CALLBACK_SEND,
             FlowOutcome.ACTIVE,
             method="POST",
             route="/api/webhooks/psp/",
-            amount=payment["amount"],
-            currency=payment["currency"],
-            state=payment["state"],
+            amount=order["amount"],
+            currency=order["currency"],
+            state=order["state"],
             event_id=event["event_id"],
             remaining=event["remaining"],
             attempt=event["failures"] + 1,
@@ -260,8 +274,8 @@ def send_next():
             delay = min(60, 2 ** min(6, event["failures"]))
             flow.record(
                 LEDGER,
-                Operation.PAYMENTS,
-                event["payment_id"],
+                operation,
+                order_id,
                 Action.CALLBACK_RETRY,
                 FlowOutcome.ERROR,
                 event_id=event["event_id"],
@@ -272,7 +286,7 @@ def send_next():
                 log,
                 logging.WARNING,
                 *Events.WEBHOOK_DELIVERY_FAILED,
-                payment_id=event["payment_id"],
+                **{id_field: order_id},
                 event_id=event["event_id"],
                 error_type=type(error).__name__,
                 attempt=event["failures"] + 1,
@@ -285,14 +299,14 @@ def send_next():
         else:
             flow.record(
                 LEDGER,
-                Operation.PAYMENTS,
-                event["payment_id"],
+                operation,
+                order_id,
                 Action.CALLBACK_DONE,
                 event_id=event["event_id"],
                 remaining=event["remaining"] - 1,
                 status_code=response.status_code,
             )
-            immediate = payment["scenario"] == Scenario.EARLY_WEBHOOK
+            immediate = order["scenario"] == Scenario.EARLY_WEBHOOK
             connection.execute(
                 "UPDATE callbacks SET remaining=remaining-1,due=? WHERE event_id=?",
                 (time.time() + (0 if immediate else 1), event["event_id"]),
@@ -301,7 +315,7 @@ def send_next():
                 log,
                 logging.INFO,
                 *Events.WEBHOOK_DELIVERED,
-                payment_id=event["payment_id"],
+                **{id_field: order_id},
                 event_id=event["event_id"],
                 status_code=response.status_code,
             )

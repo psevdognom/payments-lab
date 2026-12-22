@@ -585,16 +585,34 @@ class ConcurrentPayments(TransactionTestCase):
             Job.objects.values_list("kind", flat=True), ["charge", "audit"]
         )
 
-    def test_worker_and_webhook_settle_once(self):
-        payment, _ = self.submit("order-1", self.merchant)
-        claimed, action = services.claim(current(payment, JobKind.CHARGE).pk)
-        event = {
+    def success_event(self, payment):
+        return {
             "event_id": uuid.uuid4(),
             "payment_id": payment.pk,
             "amount": payment.amount,
             "currency": payment.currency,
             "state": State.SUCCEEDED,
         }
+
+    def test_two_simultaneous_webhooks_settle_once(self):
+        payment, _ = self.submit("order-1", self.merchant)
+        event = self.success_event(payment)
+
+        def deliver():
+            return services.accept_event(event)
+
+        self.assertCountEqual(self.race(deliver, deliver), [True, False])
+        receipt = Receipt.objects.get(payment=payment)
+        self.assertEqual(receipt.event_id, event["event_id"])
+        self.assertEqual(receipt.deliveries, 2)
+        self.assertEqual(payment.entries.filter(state=State.SUCCEEDED).count(), 1)
+        self.assertEqual(amounts(self.buyer), (0, 0))
+        self.assertEqual(amounts(self.merchant), (12500, 0))
+
+    def test_worker_and_webhook_settle_once(self):
+        payment, _ = self.submit("order-1", self.merchant)
+        claimed, action = services.claim(current(payment, JobKind.CHARGE).pk)
+        event = self.success_event(payment)
 
         self.race(
             lambda: services.finish(
