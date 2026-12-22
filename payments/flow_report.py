@@ -43,6 +43,10 @@ def psp_events(kind, identifier, cursor):
             source, target = Node.PSP, Node.SQLITE
             if action == Action.DELAYED:
                 target = Node.PSP
+            elif action == Action.CALLBACK_DONE:
+                source, target = Node.WEB, Node.PSP
+            elif action == Action.CALLBACK_RETRY:
+                target = Node.PSP
             elif action.startswith(CALLBACK_PREFIX):
                 target = Node.WEB
             created = datetime.fromisoformat(row["created"]).astimezone(UTC)

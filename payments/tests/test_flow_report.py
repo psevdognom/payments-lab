@@ -104,6 +104,59 @@ class FlowReportTests(PaymentFixtures):
         self.assertIn("exported", [row["action"] for row in page["events"]])
         self.assertTrue(page["cursor"].endswith(".9"))
 
+    def test_publication_confirmation_and_delivery_are_separate(self):
+        payment = self.order()
+        publish = Mock(side_effect=["msg-1", "msg-2"])
+        with self.captureOnCommitCallbacks(execute=True):
+            publish_one(publish)
+            publish_one(publish)
+        for call, message_id in zip(publish.call_args_list, ["msg-1", "msg-2"]):
+            queue = call.kwargs["queue_name"]
+            job_id = call.kwargs["job_id"]
+            Job.objects.filter(pk=job_id).update(done=True)
+            with self.captureOnCommitCallbacks(execute=True):
+                consume.apply(args=[job_id], task_id=message_id, throw=True)
+            events = payment.flow_events.filter(data__message_id=message_id).order_by(
+                "created"
+            )
+            worker = "audit" if queue == "audit" else "worker"
+            self.assertEqual(
+                list(events.values_list("action", "source", "target"))[:5],
+                [
+                    ("publishing", "relay", "rabbit"),
+                    ("published", "rabbit", "relay"),
+                    ("job_updated", "relay", "postgres"),
+                    ("received", "rabbit", worker),
+                    ("job_read", worker, "postgres"),
+                ],
+            )
+            self.assertTrue(all(e.data["queue"] == queue for e in events))
+
+    def test_repeated_callbacks_keep_each_request_and_response(self):
+        payment = self.order()
+        self.psp.return_value.json.return_value = {
+            "events": [
+                dict(
+                    id=i,
+                    created=timezone.now().isoformat(),
+                    action=action,
+                    outcome="ok",
+                    data={"event_id": "same"},
+                )
+                for i, action in enumerate(["callback_send", "callback_done"] * 2, 1)
+            ],
+            "callbacks": [],
+        }
+        data = self.api.get(f"/api/payments/{payment.pk}/flow/").data
+        self.assertEqual(
+            [
+                (e["source"], e["target"])
+                for e in data["events"]
+                if e["id"].startswith("psp-")
+            ],
+            [("psp", "web"), ("web", "psp")] * 2,
+        )
+
     def test_rollback_and_broker_failure(self):
         with self.captureOnCommitCallbacks(execute=True):
             payment = self.order()
@@ -114,6 +167,8 @@ class FlowReportTests(PaymentFixtures):
                 publish_one(Mock(side_effect=PublishFailed()))
         self.assertFalse(payment.flow_events.filter(action="rolled_back").exists())
         self.assertTrue(payment.flow_events.filter(action="publish_failed").exists())
+        self.assertTrue(payment.flow_events.filter(action="publishing").exists())
+        self.assertFalse(payment.flow_events.filter(action="published").exists())
 
     def test_trace_failure_does_not_rollback_reservation(self):
         with patch.object(

@@ -37,6 +37,8 @@ const symbols = {
 function path(pair) {
   const [a, b] = pair.split(':')
   if (!coords.value[a] || !coords.value[b]) return ''
+  if (!compact.value && pair === 'paymentsQueue:relay') return 'M842 143 V115 H654 V85'
+  if (compact.value && pair === 'auditQueue:relay') return 'M503 298 H520 V126 H501'
   if (!compact.value && pair === 'relay:paymentsQueue') return 'M654 85 V115 H842 V143'
   if (compact.value && pair === 'relay:auditQueue') return 'M501 126 H520 V298 H503'
   const [x, y] = coords.value[a]

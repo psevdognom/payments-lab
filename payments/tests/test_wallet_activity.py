@@ -42,6 +42,34 @@ class WalletActivityTests(PaymentFixtures):
             format="json",
         )
 
+    def test_wallet_trace_keeps_replayed_and_invalid_requests(self):
+        with self.captureOnCommitCallbacks(execute=True):
+            self.post_activity()
+            self.post_activity()
+            self.post_activity("transfer")
+        events = self.topup.flow_events.order_by("pk")
+        self.assertEqual(
+            list(events.values_list("action", flat=True)),
+            [
+                "request",
+                "wallet",
+                "scheduled",
+                "response",
+                "request",
+                "response",
+                "request",
+                "response",
+            ],
+        )
+        self.assertEqual(
+            list(
+                events.filter(action="response").values_list(
+                    "data__status_code", flat=True
+                )
+            ),
+            [202, 202, 400],
+        )
+
     def test_open_and_close_are_idempotent_and_leave_processing_job_intact(self):
         for kind in ("opened", "closed", "opened", "closed"):
             self.assertEqual(self.post_activity(kind).status_code, 202)

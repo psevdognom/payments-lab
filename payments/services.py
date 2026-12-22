@@ -142,13 +142,16 @@ def create_payment(
     return payment, created
 
 
-def invalidate(payment):
+def invalidate(payment, source=Node.WORKER):
     payment.generation += 1
-    Job.objects.filter(
+    updated = Job.objects.filter(
         payment=payment,
         done=False,
         kind__in=[JobKind.CHARGE, JobKind.CHECK, JobKind.INSPECT],
     ).update(done=True)
+    flow.record(
+        payment, source, Node.POSTGRES, Action.JOB_UPDATED, done=True, affected=updated
+    )
 
 
 @transaction.atomic
@@ -269,16 +272,8 @@ def execute(job_id):
 @transaction.atomic
 def reconcile(payment_id):
     payment = Payment.objects.select_for_update().get(pk=payment_id)
-    flow.record(
-        payment,
-        Node.CLIENT,
-        Node.WEB,
-        Action.RECONCILE,
-        method="POST",
-        state=payment.state,
-    )
     if payment.state == State.REVIEW:
-        invalidate(payment)
+        invalidate(payment, Node.WEB)
         payment.checks = 0
         record(
             payment,
@@ -341,7 +336,7 @@ def accept_event(data):
         if payment.state != data["state"]:
             _validate_transition(payment, data["state"])
     else:
-        invalidate(payment)
+        invalidate(payment, Node.WEB)
         record(
             payment, data["state"], PaymentText.WEBHOOK_CONFIRMATION, source=Node.WEB
         )

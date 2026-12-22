@@ -40,8 +40,8 @@ def record(
     failed = http_status is not None and http_status >= HTTPStatus.BAD_REQUEST
     flow.record(
         topup,
-        Node.CLIENT,
         Node.WEB,
+        Node.POSTGRES,
         Action.WALLET,
         FlowOutcome.ERROR if failed else FlowOutcome.OK,
         kind=kind,

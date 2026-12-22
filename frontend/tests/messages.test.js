@@ -45,9 +45,22 @@ test('flow routes distinguish publishing from delivery for each RabbitMQ queue',
   for (const [queue, target, worker] of [['payments', 'worker', 'Payments worker'], ['audit', 'audit', 'Audit worker']]) {
     const data = { queue }
     assert.equal(labels.route({ source: 'relay', target: 'rabbit', data }), 'Relay → RabbitMQ · ' + queue)
+    assert.equal(labels.route({ source: 'rabbit', target: 'relay', data }), 'RabbitMQ · ' + queue + ' → Relay')
+    for (const action of ['publishing', 'published', 'job_read', 'job_updated']) {
+      assert.ok(labels.explanation({ action, data }))
+    }
     assert.equal(labels.route({ source: 'rabbit', target, data }), 'RabbitMQ · ' + queue + ' → ' + worker)
     assert.equal(labels.route({ source: target, target, data }), worker)
     assert.equal(labels.waitText({ kind: 'audit', stage: 'published', queue }, 0), 'Аудит · в очереди · ' + queue)
   }
   assert.equal(labels.route({ source: 'relay', target: 'rabbit' }), 'Relay → RabbitMQ')
+})
+
+test('outbox wait shows a delayed publication only after the job is due', () => {
+  const labels = flowLabels('PayPal')
+  const job = { kind: 'submit', stage: 'scheduled', queue: 'payments', due: new Date(5000).toISOString() }
+  assert.equal(labels.waitText(job, 0), 'Отправка · payments · 5 с')
+  assert.match(labels.waitText(job, 5000), /ждём публикацию Relay$/)
+  assert.match(labels.waitText(job, 12000), /уже 7 с · проверьте Relay и RabbitMQ/)
+  assert.doesNotMatch(labels.waitText({ ...job, stage: 'received' }, 12000), /Relay/)
 })

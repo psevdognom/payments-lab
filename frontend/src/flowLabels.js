@@ -14,7 +14,7 @@ export function flowNodes({ source, target, data }) {
 
 const actions = {
   [Action.REQUEST]: ['Запрос отправлен', 'Панель передала параметры операции в Django. Сумма указана в копейках или центах.'],
-  response: ['Ответ API', '201 — новая операция, 200 — повтор с тем же UUID, 409 — конфликт ключа.'],
+  response: ['Ответ API', 'Django вернул HTTP-статус запроса. Для создания операции 201 означает новую запись, 200 — повтор с тем же UUID.'],
   [Action.FAILED]: ['Запрос не завершён', 'Подробности доступны в данных ответа.'],
   unique: ['Ключ идемпотентности принят', 'PostgreSQL проверил уникальность ключа в пределах указанной области.'],
   replayed: ['Повтор · тот же UUID', 'Параметры совпали. Возвращена существующая запись без повторного списания.'],
@@ -31,6 +31,9 @@ const actions = {
   [Action.SCHEDULED]: ['Задание в outbox', 'Запись Job готова к публикации в указанное время.'],
   [Action.RECOVERY]: ['Страховочная сверка', 'Если обработчик не завершит запрос вовремя, эту проверку запустит другой воркер. При получении результата она отменяется.'],
   [Action.RELAY_READ]: ['Relay забрал задание', 'Relay выбрал готовую запись outbox для публикации.'],
+  [Action.PUBLISHING]: ['Отправка сообщения', 'Relay начал публикацию задания Celery. Подтверждение брокера приходит отдельно.'],
+  [Action.JOB_READ]: ['Чтение задания', 'Воркер запросил в PostgreSQL задание по идентификатору из сообщения.'],
+  [Action.JOB_UPDATED]: ['Обновление задания', 'Relay переносит время следующей публикации. Воркер или API закрывает обработанные задания.'],
   [Action.PUBLISHED]: ['RabbitMQ подтвердил приём', 'Брокер подтвердил запись сообщения в очередь. Дальше ожидается обработчик.'],
   [Action.PUBLISH_FAILED]: ['Ошибка публикации', 'Сообщение остаётся в outbox до следующей попытки relay.'],
   [Action.BROKER_WAIT]: ['Имитация сбоя RabbitMQ', 'Публикация отложена по сценарию лаборатории.'],
@@ -74,7 +77,7 @@ const stages = {
 
 const activeStages = [Action.PUBLISHED, Action.RECEIVED, Action.EXPORTING]
 const jobActions = [
-  Action.SCHEDULED, Action.RELAY_READ, Action.PUBLISHED, Action.RECEIVED, Action.JOB_FINISHED, Action.JOB_FAILED,
+  Action.SCHEDULED, Action.RELAY_READ, Action.PUBLISHING, Action.JOB_READ, Action.JOB_UPDATED, Action.PUBLISHED, Action.RECEIVED, Action.JOB_FINISHED, Action.JOB_FAILED,
 ]
 
 export function flowLabels(provider) {
@@ -97,6 +100,10 @@ export function flowLabels(provider) {
     if (job.kind === PendingKind.CONFIRMATIONS) return label + ' ' + job.confirmations + '/' + job.required
     if (stageLabels[job.stage]) label += ' · ' + stageLabels[job.stage]
     if (job.queue) label += ' · ' + job.queue
+    if (job.stage === Action.SCHEDULED && seconds <= 0) {
+      label += ' · ждём публикацию Relay'
+      if (seconds <= -5) label += ' уже ' + Math.abs(seconds) + ' с · проверьте Relay и RabbitMQ'
+    }
     if (job.remaining) label += ' × ' + job.remaining
     if (seconds > 0 && !activeStages.includes(job.stage)) label += ' · ' + seconds + ' с'
     return label
@@ -104,7 +111,7 @@ export function flowLabels(provider) {
 
   function title({ action, data }) {
     if ([Action.STEP, Action.TRANSITION, Action.HISTORY].includes(action)) return data.reason || labels[action][0]
-    if (action === Action.PSP_REQUEST) return data.method + ' ' + data.route
+    if (action === Action.PSP_REQUEST || (action === Action.REQUEST && data.route)) return data.method + ' ' + data.route
     if (action === Action.PSP_RESULT && data.error_type?.includes('Timeout')) return 'Таймаут · ' + provider
     const jobAction = jobActions.includes(action)
     const suffix = data.provider_status || data.status_code || (jobAction && jobs[data.kind])

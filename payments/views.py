@@ -790,6 +790,39 @@ class CryptoWalletAPIView(APIView):
 
     def post(self, request, topup_id):
         topup = self.get_topup(request, topup_id)
+        flow.record(
+            topup,
+            Node.CLIENT,
+            Node.WEB,
+            Action.REQUEST,
+            method="POST",
+            route=request.path,
+        )
+        try:
+            response = self.wallet_response(request, topup)
+        except (ParseError, UnsupportedMediaType, ValidationError) as error:
+            flow.record(
+                topup,
+                Node.WEB,
+                Node.CLIENT,
+                Action.RESPONSE,
+                FlowOutcome.ERROR,
+                status_code=error.status_code,
+                route=request.path,
+            )
+            raise
+        flow.record(
+            topup,
+            Node.WEB,
+            Node.CLIENT,
+            Action.RESPONSE,
+            FlowOutcome.ERROR if response.status_code >= 400 else FlowOutcome.OK,
+            status_code=response.status_code,
+            route=request.path,
+        )
+        return response
+
+    def wallet_response(self, request, topup):
         invoice = getattr(topup, "crypto_invoice", None)
         if invoice is None or invoice.expires_at is None:
             return Response(
@@ -885,20 +918,46 @@ class PaymentReconcileAPIView(APIView):
                 {"detail": Errors.RECONCILIATION_ACCESS}, status=HTTPStatus.FORBIDDEN
             )
         account = request.user.profile
-        get_object_or_404(payments_for_profile(account), pk=payment_id)
+        payment = get_object_or_404(payments_for_profile(account), pk=payment_id)
         if account.role == Role.BUYER:
             return Response(
                 {"detail": Errors.RECONCILIATION_ACCESS}, status=HTTPStatus.FORBIDDEN
             )
+        flow.record(
+            payment,
+            Node.CLIENT,
+            Node.WEB,
+            Action.RECONCILE,
+            method="POST",
+            route=request.path,
+            state=payment.state,
+        )
         try:
             services.reconcile(payment_id)
         except services.Conflict as error:
+            flow.record(
+                payment,
+                Node.WEB,
+                Node.CLIENT,
+                Action.RESPONSE,
+                FlowOutcome.ERROR,
+                status_code=HTTPStatus.CONFLICT,
+                route=request.path,
+            )
             return Response({"detail": str(error)}, status=HTTPStatus.CONFLICT)
         log_event(
             log,
             logging.INFO,
             *Events.PAYMENT_RECONCILE_REQUESTED,
             payment_id=str(payment_id),
+        )
+        flow.record(
+            payment,
+            Node.WEB,
+            Node.CLIENT,
+            Action.RESPONSE,
+            status_code=HTTPStatus.ACCEPTED,
+            route=request.path,
         )
         return Response(
             {"detail": PaymentText.RECONCILIATION_QUEUED}, status=HTTPStatus.ACCEPTED

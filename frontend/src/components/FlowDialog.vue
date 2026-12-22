@@ -29,6 +29,8 @@ const now = ref(Date.now())
 const topup = props.kind === Operation.TOPUPS
 let timer, tick, animator, controller, serverOffset = 0
 let quiet = 0
+// Relay commits and PSP pages can arrive behind the current playhead.
+const played = new Set()
 
 const rows = computed(() => {
   if (events.value.length || !props.run.started) return events.value
@@ -71,6 +73,7 @@ function select(row, autoplay = false) {
   if (!autoplay) mode.value = Playback.MANUAL
   paused.value = false
   context.value = undefined
+  if (autoplay) played.add(row.id)
   selected.value = row.id
   nextTick(() => {
     const item = list.value?.querySelector('[aria-pressed="true"]')
@@ -104,6 +107,7 @@ function replay() {
 }
 function follow() {
   mode.value = Playback.LIVE
+  for (const row of rows.value) played.add(row.id)
   select(rows.value.at(-1), true)
 }
 
@@ -115,13 +119,15 @@ function togglePlayback() {
 function animate() {
   clearTimeout(animator)
   if (paused.value || mode.value === Playback.MANUAL) return
-  const backlog = rows.value.length - 1 - index.value
-  if (!backlog) {
+  const next = mode.value === Playback.LIVE
+    ? rows.value.find(row => !played.has(row.id))
+    : rows.value[index.value + 1]
+  if (!next) {
     if (mode.value === Playback.REPLAY) mode.value = Playback.MANUAL
     return
   }
   if (mode.value === Playback.LIVE && reducedMotion.matches) return follow()
-  animator = setTimeout(() => select(rows.value[index.value + 1], true), duration.value)
+  animator = setTimeout(() => select(next, true), duration.value)
 }
 watch([mode, paused, speed, index, rows], animate, { flush: 'post' })
 
@@ -144,8 +150,8 @@ async function load() {
       const byId = new Map([...events.value, ...data.events].map(e => [e.id, e]))
       events.value = [...byId.values()].sort((a,b) => a.created.localeCompare(b.created))
       if (first || !selected.value || index.value < 0) {
-        const start = props.run.started && props.run.status === HttpStatus.CREATED ? events.value[0] : events.value.at(-1)
-        select(start, true)
+        if (props.run.started && props.run.status === HttpStatus.CREATED) select(events.value[0], true)
+        else follow()
       }
     }
     // Allow concurrent post-commit callbacks and late worker completions to arrive.
@@ -232,7 +238,8 @@ onScopeDispose(() => {
               <button v-for="item in rows" :key="item.id" :aria-pressed="current?.id === item.id"
                 :data-outcome="item.outcome" @click="select(item)">
                 <span class="flow-icon">{{ symbols[item.outcome] }}</span>
-                <span><strong>{{ labels.title(item) }}</strong><small>{{ labels.route(item) }}</small></span>
+                <span><strong>{{ labels.title(item) }}</strong><small>{{ labels.route(item) }}</small>
+                  <small v-if="item.data.message_id">Job #{{ item.data.job_id }} · {{ shortId(item.data.message_id) }}</small></span>
                 <time>{{ clock(item.created) }}</time>
               </button>
               <p v-if="!rows.length" class="muted">{{ snapshot ? flowText.empty : flowText.loading }}</p>

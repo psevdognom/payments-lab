@@ -32,7 +32,9 @@ log = logging.getLogger("payments.relay")
 
 
 class PublishFailed(Exception):
-    pass
+    def __init__(self, message_id=None):
+        super().__init__()
+        self.message_id = message_id
 
 
 def _task_message(job_id):
@@ -94,7 +96,7 @@ async def _publish_job(*, job_id, job_kind, queue_name, **operation):
             error_type=type(error).__name__,
             **attributes,
         )
-        raise PublishFailed from error
+        raise PublishFailed(message.headers["id"]) from error
     log_event(log, logging.INFO, *Events.OUTBOX_PUBLISH_CONFIRMED, **attributes)
     return message.headers["id"]
 
@@ -105,13 +107,32 @@ def publish_one(publish):
     except PublishFailed as error:
         # A real publication failure rolls back the relay transaction.
         if hasattr(error, "trace_fields"):
-            operation, fields = error.trace_fields
+            operation, fields, read_at, started_at = error.trace_fields
+            flow.record(
+                operation,
+                Node.RELAY,
+                Node.POSTGRES,
+                Action.RELAY_READ,
+                at=read_at,
+                **fields,
+            )
+            flow.record(
+                operation,
+                Node.RELAY,
+                Node.RABBIT,
+                Action.PUBLISHING,
+                FlowOutcome.ACTIVE,
+                at=started_at,
+                **fields,
+            )
             flow.record(
                 operation,
                 Node.RELAY,
                 Node.RABBIT,
                 Action.PUBLISH_FAILED,
                 FlowOutcome.ERROR,
+                error_type=type(error.__cause__).__name__,
+                duration_ms=round((timezone.now() - started_at).total_seconds() * 1000),
                 **fields,
             )
         raise
@@ -140,6 +161,9 @@ def _publish_one(publish):
         operation = {"payment_id": str(job.payment_id)}
     queue = job.queue
     fields = dict(job_id=job.pk, kind=job.kind, generation=job.generation, queue=queue)
+    flow.record(
+        operation, Node.RELAY, Node.POSTGRES, Action.RELAY_READ, at=now, **fields
+    )
     fault_stage = topup is not None and topup.broker_fault == job.kind
     if fault_stage and not topup.steps.filter(kind=TopUpStep.Kind.BROKER_WAIT).exists():
         stage = (
@@ -180,23 +204,30 @@ def _publish_one(publish):
         )
         return True
 
-    flow.record(operation, Node.RELAY, Node.POSTGRES, Action.RELAY_READ, **fields)
+    started_at = timezone.now()
     started = time.monotonic()
     try:
         message_id = publish(
             job_id=job.pk, job_kind=job.kind, **operation, queue_name=queue
         )
     except PublishFailed as error:
-        error.trace_fields = operation, {
-            **fields,
-            "error_type": type(error.__cause__).__name__,
-            "duration_ms": round((time.monotonic() - started) * 1000),
-        }
+        fields["message_id"] = error.message_id
+        error.trace_fields = operation, fields, now, started_at
         raise
     flow.record(
         operation,
         Node.RELAY,
         Node.RABBIT,
+        Action.PUBLISHING,
+        FlowOutcome.ACTIVE,
+        at=started_at,
+        message_id=message_id,
+        **fields,
+    )
+    flow.record(
+        operation,
+        Node.RABBIT,
+        Node.RELAY,
         Action.PUBLISHED,
         **fields,
         message_id=message_id,
@@ -223,6 +254,15 @@ def _publish_one(publish):
         )
     job.publish_after = timezone.now() + timedelta(seconds=20)
     job.save(update_fields=["publish_after"])
+    flow.record(
+        operation,
+        Node.RELAY,
+        Node.POSTGRES,
+        Action.JOB_UPDATED,
+        publish_after=job.publish_after.isoformat(),
+        message_id=message_id,
+        **fields,
+    )
     return True
 
 

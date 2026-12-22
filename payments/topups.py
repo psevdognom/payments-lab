@@ -360,6 +360,15 @@ def finish(job_id, generation, result):
         job.generation += 1
         flow.scheduled(job, Node.WORKER)
     job.save(update_fields=["done", "kind", "due", "publish_after", "generation"])
+    if job.done:
+        flow.record(
+            topup,
+            Node.WORKER,
+            Node.POSTGRES,
+            Action.JOB_UPDATED,
+            job_id=job.pk,
+            done=True,
+        )
     transaction.on_commit(
         partial(
             log_event,

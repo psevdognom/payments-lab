@@ -14,7 +14,7 @@ from .statuses import JobKind, State, TopUpState
 
 worker_context = ContextVar("flow_worker", default={})
 FIELDS = frozenset("""
-    request_id job_id kind generation queue message_id entry_id step_id wallet_activity_id
+    affected done request_id job_id kind generation queue message_id entry_id step_id wallet_activity_id
     method route status_code duration_ms error_type delay_seconds due publish_after
     amount currency scenario provider provider_reference provider_status asset network units broker_fault buyer_id merchant_id
     state from_state reason outcome event_id deliveries signature_valid attempt posts debits

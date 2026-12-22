@@ -5,6 +5,7 @@ export const Action = Object.freeze({
   REQUEST: 'request', FAILED: 'failed', PENDING: 'pending',
   STEP: 'step', TRANSITION: 'transition', HISTORY: 'history',
   PSP_REQUEST: 'psp_request', PSP_RESULT: 'psp_result',
+  PUBLISHING: 'publishing', JOB_READ: 'job_read', JOB_UPDATED: 'job_updated',
   SCHEDULED: 'scheduled', RELAY_READ: 'relay_read', PUBLISHED: 'published', RECEIVED: 'received',
   JOB_FINISHED: 'job_finished', JOB_FAILED: 'job_failed', EXPORTING: 'exporting', RECOVERY: 'recovery',
   PUBLISH_FAILED: 'publish_failed', BROKER_WAIT: 'broker_wait',

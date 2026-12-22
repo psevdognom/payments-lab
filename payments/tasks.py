@@ -4,6 +4,7 @@ from time import monotonic
 
 from celery import shared_task
 from django.conf import settings
+from django.utils import timezone
 from pymongo import MongoClient
 
 from infrastructure.messages import Events
@@ -30,9 +31,11 @@ def audit_client():
 
 @shared_task
 def consume(job_id):
+    received_at = timezone.now()
     started = monotonic()
     fields = {"job_id": job_id}
     try:
+        read_at = timezone.now()
         job = Job.objects.select_related("entry", "wallet_activity").get(pk=job_id)
         fields.update(job_kind=job.kind, generation=job.generation)
         if job.topup_id is not None:
@@ -51,10 +54,19 @@ def consume(job_id):
                 generation=job.generation,
                 kind=job.kind,
                 message_id=consume.request.id,
+                queue=job.queue,
             )
         )
         try:
-            flow.record(fields, Node.RABBIT, worker, Action.RECEIVED, queue=job.queue)
+            flow.record(fields, Node.RABBIT, worker, Action.RECEIVED, at=received_at)
+            flow.record(
+                fields,
+                worker,
+                Node.POSTGRES,
+                Action.JOB_READ,
+                at=read_at,
+                done=job.done,
+            )
             _consume(job, fields)
             flow.record(
                 fields,
@@ -130,7 +142,6 @@ def _consume(job, fields):
         },
         upsert=True,
     )
-    Job.objects.filter(pk=job.pk).update(done=True)
     flow.record(
         fields,
         Node.MONGO,
@@ -140,6 +151,7 @@ def _consume(job, fields):
         state=entry.state,
         reason=entry.reason,
     )
+    _finish_audit(job, fields)
     log_event(log, logging.INFO, *Events.AUDIT_EXPORTED, entry_id=entry.pk, **fields)
 
 
@@ -163,7 +175,6 @@ def _export_wallet_activity(job, fields):
         {"$setOnInsert": document},
         upsert=True,
     )
-    Job.objects.filter(pk=job.pk).update(done=True)
     flow.record(
         fields,
         Node.MONGO,
@@ -172,4 +183,10 @@ def _export_wallet_activity(job, fields):
         wallet_activity_id=activity.pk,
         kind=activity.kind,
     )
+    _finish_audit(job, fields)
     log_event(log, logging.INFO, *Events.WALLET_ACTIVITY_EXPORTED, **fields)
+
+
+def _finish_audit(job, fields):
+    Job.objects.filter(pk=job.pk).update(done=True)
+    flow.record(fields, Node.AUDIT, Node.POSTGRES, Action.JOB_UPDATED, done=True)
