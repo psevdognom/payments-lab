@@ -1,6 +1,8 @@
 export const titles = {
   login: 'Вход',
   panel: 'Платежи',
+  monitor: 'Мониторинг',
+  topupMonitor: 'Мониторинг пополнений',
   profile: 'Профиль',
   statistics: 'Статистика',
   topups: 'Пополнения',

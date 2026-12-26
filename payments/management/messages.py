@@ -4,6 +4,19 @@
 class CommandText:
     CREATE_ACCOUNT = "Создаёт аккаунт покупателя или мерчанта и выдаёт пароль для входа"
     FUND_ACCOUNT = "Пополняет тестовый баланс покупателя в копейках или центах"
+    GENERATE_PAYMENTS = "Создаёт 2–3 тестовых платежа в минуту из доступных средств"
+    PAYMENT_COUNT = "Остановиться после указанного числа платежей. По умолчанию до Ctrl+C"
+    PAYMENT_RUNNING = "Генератор платежей запущен. Для остановки нажмите Ctrl+C."
+    PAYMENT_CREATED = "{buyer} → {merchant} · {amount:.2f} {currency} · {id}"
+    PAYMENT_STOPPED = "Создано платежей: {count}"
+    WAIT_FOR_FUNDS = "Жду доступных средств. Можно запустить ./generate_topups.command в другом окне."
+    GENERATE_TOPUPS = "Создаёт тестовых покупателей и 2–3 пополнения в минуту"
+    TOPUP_COUNT = "Остановиться после указанного числа заявок. По умолчанию до Ctrl+C"
+    TOPUP_BUYER = "Тест пополнений {number}"
+    NEW_BUYER = "Новый покупатель · логин {username} · пароль {password}"
+    TOPUP_RUNNING = "Генератор пополнений запущен. Для остановки нажмите Ctrl+C."
+    TOPUP_CREATED = "{username} · {amount:.2f} {currency} · {provider} · {id}"
+    TOPUP_STOPPED = "Создано заявок на пополнение: {count}"
     RELAY = "Доставляет готовые команды outbox в RabbitMQ"
     SEED_PAYMENTS = (
         "Проводит 100 тестовых платежей через Mock PSP и проверяет результаты"
@@ -23,6 +36,12 @@ class CommandText:
 
 
 class CommandErrors:
+    INVALID_PAYMENT_COUNT = "Количество платежей должно быть положительным"
+    NO_ACTIVE_MERCHANT = "Нет активных мерчантов. Проверьте аккаунты демо-магазинов."
+    INVALID_COUNT = "Количество пополнений должно быть положительным"
+    INVALID_TEST_BUYER = "Проверьте тестовый аккаунт {username} перед запуском"
+    INVOICE_TIMEOUT = "{id} · счёт не готов за 15 с. Проверьте worker, relay и PSP."
+    TRANSFER_FAILED = "{id} · тестовый перевод не прошёл ({result})"
     RESERVED_USERNAME = "Это имя для входа зарезервировано стендом"
     ACCOUNT_EXISTS = (
         "Аккаунт уже существует. Для смены пароля используйте changepassword."

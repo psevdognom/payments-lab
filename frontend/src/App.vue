@@ -39,6 +39,7 @@ async function logout() {
     <strong>{{ common.app }}</strong>
     <nav v-if="signedIn" :aria-label="common.navigation">
       <RouterLink :to="{ name: 'panel' }">{{ titles.panel }}</RouterLink>
+      <RouterLink :to="{ name: 'monitor' }">{{ titles.monitor }}</RouterLink>
       <RouterLink v-if="administrator" :to="{ name: 'topupLab' }">{{ titles.topupLab }}</RouterLink>
       <RouterLink v-else-if="account?.role === Role.BUYER" :to="{ name: 'topups' }">{{ titles.topups }}</RouterLink>
       <RouterLink :to="{ name: 'statistics' }">{{ titles.statistics }}</RouterLink>

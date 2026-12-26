@@ -5,7 +5,23 @@ from django.db import transaction
 from . import flow
 from .flow_codes import Action, FlowOutcome, Node
 from .models import Job, WalletActivity
-from .statuses import JobKind
+from .statuses import JobKind, TransferOutcome
+
+
+def record_transfer(topup, actor_id, status, result):
+    accepted = status in (HTTPStatus.CREATED, HTTPStatus.OK)
+    outcome = {
+        HTTPStatus.CREATED: TransferOutcome.ACCEPTED,
+        HTTPStatus.OK: TransferOutcome.REPLAYED,
+    }.get(status, result)
+    record(
+        topup,
+        actor_id,
+        WalletActivity.Kind.TRANSFER,
+        http_status=status,
+        outcome=outcome,
+        transfer_id=result if accepted else "",
+    )
 
 
 @transaction.atomic

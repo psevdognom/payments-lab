@@ -4,12 +4,15 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from decimal import Decimal
 from http.server import ThreadingHTTPServer
+from io import StringIO
 from pathlib import Path
 from threading import Barrier, Thread
 from unittest.mock import Mock, patch
 
 import requests
 from django.contrib.auth import get_user_model
+from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.db import connection, connections
 from django.db.migrations.executor import MigrationExecutor
 from django.test import SimpleTestCase, TransactionTestCase
@@ -19,6 +22,7 @@ from rest_framework.test import APIClient
 from mock_psp import crypto_invoices, server
 from payments import balances, crypto, crypto_gateway, gateway, topups
 from payments.flow_codes import Action
+from payments.management.commands import generate_topups
 from payments.management.commands.relay import publish_one
 from payments.models import (
     AccountBalance,
@@ -47,6 +51,45 @@ class TopUpAPI(PaymentFixtures):
 
     def post(self, key="deposit-1"):
         return self.api.post(URL, self.details, format="json", HTTP_IDEMPOTENCY_KEY=key)
+
+    def test_monitor_permissions_filters_and_flow(self):
+        monitor = "/api/monitor/topups/"
+        self.details["provider"] = "wise"
+        with self.captureOnCommitCallbacks(execute=True):
+            topup_id = self.post().data["id"]
+        other = account("other-user", Role.BUYER)
+        other.display_name = "Другой"
+        other.save()
+        topups.create_topup("other", 200, "EUR", "success", buyer=other)
+        response = self.api.get(monitor, {"buyer_id": other.pk})
+        self.assertIn("no-store", response["Cache-Control"])
+        (row,) = response.json()["topups"]
+        self.assertEqual(row["id"], topup_id)
+        self.assertEqual(row["buyer"]["id"], self.buyer.pk)
+        self.assertEqual(row["current_step"], "submit")
+        self.assertEqual(row["provider_name"], "Wise")
+        self.assertNotIn("key", row)
+        self.assertEqual(self.api.get(monitor, {"q": "other-user"}).data["total"], 0)
+
+        self.api.force_login(get_user_model().objects.create_superuser("admin"))
+        self.assertEqual(self.api.get("/monitor/topups/").status_code, 200)
+        self.assertEqual(self.api.get(monitor).data["total"], 2)
+        for query in ({"q": topup_id}, {"q": "other-user"}, {"provider": "wise"}):
+            self.assertEqual(self.api.get(monitor, query).data["total"], 1)
+        self.assertEqual(self.api.get(monitor, {"state": "succeeded"}).data["total"], 0)
+        with patch("payments.flow_report.requests.get") as psp:
+            psp.return_value.json.return_value = {"events": [], "callbacks": []}
+            flow = self.api.get(
+                f"{URL}{topup_id}/flow/", {"buyer_id": row["buyer"]["id"]}
+            )
+        self.assertEqual(flow.data["operation"]["id"], topup_id)
+        self.assertTrue(flow.data["events"])
+
+        self.api.force_login(self.merchant.user)
+        self.assertEqual(self.api.get(monitor).status_code, 403)
+        self.assertEqual(self.api.get("/monitor/topups/").status_code, 403)
+        self.api.logout()
+        self.assertEqual(self.api.get(monitor).status_code, 403)
 
     def test_replay_conflict_and_buyer_scope(self):
         created = self.post()
@@ -353,6 +396,73 @@ class TopUpWorker(PaymentFixtures):
         return topups.create_topup(
             key, 100, currency, scenario, buyer=self.buyer, provider=provider
         )[0]
+
+    def test_generator_pacing_accounts_and_credit(self):
+        with self.assertRaises(CommandError):
+            call_command("generate_topups", count=0)
+        output = StringIO()
+        with patch.object(generate_topups, "time") as timer, patch.object(
+            generate_topups, "random"
+        ) as rng:
+            rng.choice.side_effect = lambda items: items[0]
+            rng.randint.return_value = 12345
+            rng.uniform.return_value = 24
+            timer.monotonic.return_value = 100
+            call_command("generate_topups", count=3, stdout=output)
+            self.assertEqual(timer.sleep.call_count, 2)
+            timer.sleep.assert_called_with(24)
+            rng.uniform.assert_called_with(20, 30)
+            buyers = get_user_model().objects.filter(
+                username__startswith="demo-buyer-topup-"
+            )
+            self.assertEqual(buyers.count(), 5)
+            buyer = buyers.get(username="demo-buyer-topup-1")
+            password = buyer.password
+            call_command("generate_topups", count=1, stdout=output)
+            self.assertEqual(buyers.count(), 5)
+            buyer.refresh_from_db()
+            self.assertEqual(buyer.password, password)
+        self.assertEqual(TopUp.objects.values("key").distinct().count(), 4)
+        self.assertFalse(AccountBalance.objects.filter(profile=buyer.profile).exists())
+        for topup in TopUp.objects.all():
+            consume.run(topup.job.pk)
+            consume.run(topup.job.pk)
+            consume.run(topup.job.pk)
+        self.assertEqual(
+            amounts(buyer.profile, generate_topups.CURRENCIES[0]), (4 * 12345, 0)
+        )
+        api = APIClient()
+        api.force_login(buyer)
+        rows = api.get("/api/monitor/topups/", {"state": "succeeded"}).data["topups"]
+        self.assertEqual(len(rows), 4)
+        self.assertTrue(all(row["current_step"] == "credit" for row in rows))
+
+    def test_generator_sends_the_exact_crypto_invoice_to_the_local_wallet(self):
+        def publish_invoice(delay):
+            self.assertEqual(delay, 1)
+            consume.run(TopUp.objects.get().job.pk)
+
+        with patch.object(
+            crypto_invoices, "now", return_value=1_800_000_000
+        ) as clock, patch.object(generate_topups, "time") as timer, patch.object(
+            generate_topups, "random"
+        ) as rng:
+            timer.sleep.side_effect = publish_invoice
+            rng.choice.side_effect = lambda items: (
+                Provider.CRYPTO if items == tuple(Provider) else items[0]
+            )
+            rng.randint.return_value = 9876
+            call_command("generate_topups", count=1, stdout=StringIO())
+            topup = TopUp.objects.get()
+            self.assertEqual(topup.provider, Provider.CRYPTO)
+            self.assertIn(
+                topup.crypto_invoice.network,
+                crypto.NETWORKS_BY_ASSET[topup.crypto_invoice.asset],
+            )
+            self.assertEqual(topup.walletactivity_set.get().http_status, 201)
+            clock.return_value += 30
+            consume.run(topup.job.pk)
+            self.assertEqual(amounts(topup.buyer, topup.currency), (9876, 0))
 
     def test_success_decline_and_lost_response_through_http(self):
         self.check_scenarios("mock")

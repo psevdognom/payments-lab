@@ -15,7 +15,7 @@ from django.contrib.auth.views import LoginView, LogoutView
 from django.core.cache import cache
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import InvalidPage, Paginator
-from django.db.models import Count, OuterRef, Sum
+from django.db.models import Count, OuterRef, Q, Subquery, Sum
 from django.db.models.functions import JSONObject
 from django.http import FileResponse, Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect
@@ -52,6 +52,7 @@ from .messages import TOPUP_BROKER_CASES, TOPUP_CASES, Labels, PaymentText, TopU
 from .models import (
     AccountBalance,
     BrokerFault,
+    FlowEvent,
     CURRENCIES,
     Payment,
     Profile,
@@ -61,7 +62,6 @@ from .models import (
     TopUp,
     TopUpState,
     TopUpStep,
-    WalletActivity,
 )
 from .permissions import is_buyer, is_lab_admin
 from .provider_codes import TOPUP_PROVIDER_LABELS
@@ -77,7 +77,7 @@ from .serializers import (
     TopUpView,
     WalletDialogEvent,
 )
-from .statuses import CacheResult, TransferOutcome
+from .statuses import CacheResult
 from .throttles import MerchantThrottle
 
 log = logging.getLogger("payments.panel")
@@ -339,6 +339,108 @@ class ProfileAPIView(SPAAPIView):
         if not form.is_valid():
             return Response({"errors": form.errors}, status=HTTPStatus.BAD_REQUEST)
         return Response(account_data(save_profile(form)))
+
+
+def monitor_page(request, rows, search_field):
+    query = request.query_params.get("q", "").strip()
+    if query:
+        rows = rows.filter(
+            Q(pk__icontains=query)
+            | Q(buyer__display_name__icontains=query)
+            | Q(**{search_field: query})
+        )
+    state = request.query_params.get("state")
+    if state:
+        rows = rows.filter(state=state)
+    return Paginator(rows, 25).get_page(request.query_params.get("page", 1))
+
+
+def monitor_summary(page, states):
+    return {
+        "total": page.paginator.count,
+        "pages": page.paginator.num_pages,
+        "page": page.number,
+        "states": dict(states.choices),
+    }
+
+
+class MonitorAPIView(SPAAPIView):
+    def get(self, request):
+        rows = visible_payments(request.user)
+        latest = FlowEvent.objects.filter(payment_id=OuterRef("pk")).order_by("-pk")
+        rows = ordered_payments(rows).annotate(
+            last_event=Subquery(
+                latest.annotate(event=JSONObject(action="action", data="data")).values(
+                    "event"
+                )[:1]
+            )
+        )
+        page = monitor_page(request, rows, "merchant__display_name__icontains")
+        for payment in page:
+            if payment.last_event:
+                payment.last_event["data"] = flow.safe_data(payment.last_event["data"])
+        return Response(
+            {
+                **monitor_summary(page, State),
+                "payments": [
+                    {
+                        **PaymentView(payment).data,
+                        "tracks_balance": payment.tracks_balance,
+                        "last_event": payment.last_event,
+                    }
+                    for payment in page
+                ],
+            }
+        )
+
+
+def current_topup_step(topup):
+    # A completed submission can already have a verification queued.
+    if topup.last_step in (
+        TopUpStep.Kind.ACCEPTED,
+        TopUpStep.Kind.SUBMIT,
+        TopUpStep.Kind.VERIFY,
+    ):
+        job = getattr(topup, "job", None)
+        if job and not job.done:
+            return job.kind
+    return topup.last_step
+
+
+class TopUpMonitorAPIView(SPAAPIView):
+    permission_classes = [HasTopUpAccess]
+
+    def get(self, request):
+        rows = TopUp.objects.select_related("buyer__user", "crypto_invoice", "job")
+        if is_lab_admin(request.user):
+            # The flow API accepts active buyers as the administrator's selection.
+            rows = rows.filter(buyer__role=Role.BUYER, buyer__user__is_active=True)
+        else:
+            rows = rows.filter(buyer=request.user.profile)
+        provider = request.query_params.get("provider")
+        if provider:
+            rows = rows.filter(provider=provider)
+        latest = TopUpStep.objects.filter(topup_id=OuterRef("pk")).order_by("-pk")
+        rows = rows.annotate(last_step=Subquery(latest.values("kind")[:1])).order_by(
+            "-created", "-pk"
+        )
+        page = monitor_page(request, rows, "buyer__user__username__icontains")
+        return Response(
+            {
+                **monitor_summary(page, TopUpState),
+                "providers": TOPUP_PROVIDER_LABELS,
+                "networks": crypto.NETWORK_LABELS,
+                "steps": dict(TopUpStep.Kind.choices),
+                "topups": [
+                    {
+                        **TopUpView(topup).data,
+                        "buyer": account_data(topup.buyer),
+                        "current_step": current_topup_step(topup),
+                    }
+                    for topup in page
+                ],
+            }
+        )
 
 
 class PanelAPIView(SPAAPIView):
@@ -842,38 +944,18 @@ class WalletActivityAPIView(CryptoWalletAPIView):
 
 class SimulatedTransferAPIView(CryptoWalletAPIView):
     def handle_wallet_request(self, request, topup):
-        kind = WalletActivity.Kind.TRANSFER
         try:
             form = SimulatedTransfer(data=request.data)
             form.is_valid(raise_exception=True)
         except (ParseError, UnsupportedMediaType, ValidationError) as error:
-            wallet_activity.record(
-                topup,
-                request.user.pk,
-                kind,
-                http_status=error.status_code,
-                outcome=ErrorCode.INVALID_REQUEST,
+            wallet_activity.record_transfer(
+                topup, request.user.pk, error.status_code, ErrorCode.INVALID_REQUEST
             )
             raise
         status, result = crypto_gateway.send_transfer(topup, form.validated_data)
+        wallet_activity.record_transfer(topup, request.user.pk, status, result)
         if status in (HTTPStatus.OK, HTTPStatus.CREATED):
-            outcome = (
-                TransferOutcome.ACCEPTED
-                if status == HTTPStatus.CREATED
-                else TransferOutcome.REPLAYED
-            )
-            wallet_activity.record(
-                topup,
-                request.user.pk,
-                kind,
-                http_status=status,
-                outcome=outcome,
-                transfer_id=result,
-            )
             return Response({"transfer_id": result}, status=status)
-        wallet_activity.record(
-            topup, request.user.pk, kind, http_status=status, outcome=result
-        )
         detail = Errors.TRANSFER[result].format(provider=topup.provider_name)
         return Response({"code": result, "detail": detail}, status=status)
 
