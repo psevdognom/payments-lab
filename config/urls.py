@@ -17,6 +17,8 @@ urlpatterns = [
     ),
     path("admin/", admin.site.urls),
     path("", views.panel, name="panel"),
+    path("monitor/", views.panel, name="monitor"),
+    path("api/monitor/", views.MonitorAPIView.as_view(), name="monitor_api"),
     path("topups/", views.topup_page, name="topup_page"),
     path("topups/lab/", views.topup_page, {"lab": True}, name="topup_lab"),
     path("login/", views.SPALoginView.as_view(), name="login"),

@@ -22,6 +22,27 @@ class AccountAccess(PaymentFixtures):
         cls.other_merchant = account("other-merchant", Role.MERCHANT)
         cls.archive = account("lab-archive", Role.ARCHIVE)
 
+    def test_monitor_filters_and_isolates_payments(self):
+        with self.captureOnCommitCallbacks(execute=True):
+            payment = self.order()
+        api = APIClient()
+        self.assertEqual(api.get("/api/monitor/").status_code, 403)
+        api.force_login(self.other_buyer.user)
+        self.assertEqual(api.get("/api/monitor/").json()["total"], 0)
+        for user in (self.buyer.user, self.merchant.user):
+            api.force_login(user)
+            for query in (str(payment.pk), self.buyer.display_name):
+                response = api.get("/api/monitor/", {"q": query})
+                self.assertIn("no-store", response["Cache-Control"])
+                row, = response.json()["payments"]
+                self.assertEqual(row["id"], str(payment.pk))
+                self.assertTrue(row["tracks_balance"])
+                self.assertEqual(row["state"], State.PENDING)
+                self.assertTrue(row["last_event"]["action"])
+            self.assertEqual(
+                api.get("/api/monitor/", {"state": State.DECLINED}).json()["total"], 0
+            )
+
     def test_login_profile_and_logout_with_csrf(self):
         api = APIClient(enforce_csrf_checks=True)
         self.assertRedirects(api.get("/profile/"), "/login/?next=/profile/")

@@ -15,7 +15,7 @@ from django.contrib.auth.views import LoginView, LogoutView
 from django.core.cache import cache
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import InvalidPage, Paginator
-from django.db.models import Count, OuterRef, Sum
+from django.db.models import Count, OuterRef, Q, Subquery, Sum
 from django.db.models.functions import JSONObject
 from django.http import FileResponse, Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect
@@ -52,6 +52,7 @@ from .messages import TOPUP_BROKER_CASES, TOPUP_CASES, Labels, PaymentText, TopU
 from .models import (
     AccountBalance,
     BrokerFault,
+    FlowEvent,
     CURRENCIES,
     Payment,
     Profile,
@@ -339,6 +340,47 @@ class ProfileAPIView(SPAAPIView):
         if not form.is_valid():
             return Response({"errors": form.errors}, status=HTTPStatus.BAD_REQUEST)
         return Response(account_data(save_profile(form)))
+
+
+class MonitorAPIView(SPAAPIView):
+    def get(self, request):
+        rows = visible_payments(request.user)
+        query = request.query_params.get("q", "").strip()
+        if query:
+            rows = rows.filter(
+                Q(pk__icontains=query)
+                | Q(buyer__display_name__icontains=query)
+                | Q(merchant__display_name__icontains=query)
+            )
+        state = request.query_params.get("state")
+        if state:
+            rows = rows.filter(state=state)
+        latest = FlowEvent.objects.filter(payment_id=OuterRef("pk")).order_by("-pk")
+        rows = ordered_payments(rows).annotate(
+            last_event=Subquery(
+                latest.annotate(
+                    event=JSONObject(action="action", data="data")
+                ).values("event")[:1]
+            )
+        )
+        page = Paginator(rows, 25).get_page(request.query_params.get("page", 1))
+        for payment in page:
+            if payment.last_event:
+                payment.last_event["data"] = flow.safe_data(payment.last_event["data"])
+        return Response({
+            "total": page.paginator.count,
+            "pages": page.paginator.num_pages,
+            "page": page.number,
+            "states": dict(State.choices),
+            "payments": [
+                {
+                    **PaymentView(payment).data,
+                    "tracks_balance": payment.tracks_balance,
+                    "last_event": payment.last_event,
+                }
+                for payment in page
+            ],
+        })
 
 
 class PanelAPIView(SPAAPIView):
