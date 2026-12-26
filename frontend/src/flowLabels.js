@@ -1,3 +1,4 @@
+import { faultHelp } from './messages/faults.js'
 import { Action, PendingKind } from './flowCodes.js'
 
 const services = {
@@ -72,6 +73,7 @@ const stages = {
   [Action.RECOVERY]: 'резервная проверка',
   [Action.PUBLISH_FAILED]: 'сбой публикации',
   [Action.JOB_FAILED]: 'ошибка обработки',
+  [Action.SERVICE_FAULT]: 'повтор после сбоя',
   [Action.BROKER_WAIT]: 'повтор публикации',
 }
 
@@ -110,6 +112,7 @@ export function flowLabels(provider) {
   }
 
   function title({ action, data }) {
+    if (action === Action.SERVICE_FAULT) return data.reason
     if ([Action.STEP, Action.TRANSITION, Action.HISTORY].includes(action)) return data.reason || labels[action][0]
     if (action === Action.PSP_REQUEST || (action === Action.REQUEST && data.route)) return data.method + ' ' + data.route
     if (action === Action.PSP_RESULT && data.error_type?.includes('Timeout')) return 'Таймаут · ' + provider
@@ -119,6 +122,7 @@ export function flowLabels(provider) {
   }
 
   function explanation(event) {
+    if (event.action === Action.SERVICE_FAULT) return faultHelp[event.data.fault_service]?.[event.data.fault_mode] || event.data.reason
     return event.data.message || labels[event.action]?.[1] || event.data.reason
   }
 

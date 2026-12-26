@@ -31,6 +31,7 @@ from payments.errors import ErrorCode, MockErrors
 from payments.flow_codes import Action, FlowOutcome, Operation
 from payments.provider_codes import (
     DEFAULT_TOPUP_PROVIDER,
+    PAYMENT_PROVIDER_LABELS,
     SKRILL_CHECKOUT,
     TOPUP_PROVIDER_LABELS,
     WISE_QUOTES,
@@ -71,6 +72,13 @@ def initialize():
             );
         """)
         connection.execute("BEGIN IMMEDIATE")
+        if not any(
+            col["name"] == "provider"
+            for col in connection.execute("PRAGMA table_info(charges)")
+        ):
+            connection.execute(
+                "ALTER TABLE charges ADD COLUMN provider TEXT NOT NULL DEFAULT 'mock'"
+            )
         columns = connection.execute("PRAGMA table_info(topups)")
         if not any(column["name"] == "provider" for column in columns):
             connection.execute(
@@ -84,15 +92,23 @@ def initialize():
 def charge(payment_id, data):
     with closing(connect()) as connection, connection:
         connection.execute("BEGIN IMMEDIATE")
-        details = (data["amount"], data["currency"], data["scenario"])
+        provider = data.get("provider", Provider.MOCK)
+        if provider not in PAYMENT_PROVIDER_LABELS:
+            raise ValueError(MockErrors.UNKNOWN_PROVIDER)
+        details = (data["amount"], data["currency"], data["scenario"], provider)
         connection.execute(
-            "INSERT OR IGNORE INTO charges(payment_id,amount,currency,scenario) VALUES (?,?,?,?)",
+            "INSERT OR IGNORE INTO charges(payment_id,amount,currency,scenario,provider) VALUES (?,?,?,?,?)",
             (payment_id, *details),
         )
         row = connection.execute(
             "SELECT * FROM charges WHERE payment_id=?", (payment_id,)
         ).fetchone()
-        if details != (row["amount"], row["currency"], row["scenario"]):
+        if details != (
+            row["amount"],
+            row["currency"],
+            row["scenario"],
+            row["provider"],
+        ):
             return HTTPStatus.CONFLICT, {"error": MockErrors.KEY_CONFLICT}, False
         connection.execute(
             "UPDATE charges SET posts=posts+1 WHERE payment_id=?", (payment_id,)

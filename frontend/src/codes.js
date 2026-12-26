@@ -3,7 +3,7 @@ export const HttpStatus = Object.freeze({
   OK: 200, CREATED: 201, BAD_REQUEST: 400, FORBIDDEN: 403, NOT_FOUND: 404,
   CONFLICT: 409, TOO_MANY_REQUESTS: 429, UNAVAILABLE: 503,
 })
-export const ErrorCode = Object.freeze({ IDEMPOTENCY_CONFLICT: 'idempotency_conflict' })
+export const ErrorCode = Object.freeze({ SERVICE_FAULT: 'service_fault', IDEMPOTENCY_CONFLICT: 'idempotency_conflict' })
 export const Role = Object.freeze({ BUYER: 'buyer', MERCHANT: 'merchant' })
 export const Operation = Object.freeze({ PAYMENTS: 'payments', TOPUPS: 'topups' })
 export const Scenario = Object.freeze({

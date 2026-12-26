@@ -85,7 +85,7 @@ function funds(payment) {
         <option value="">{{ text.all }}</option>
         <option v-for="(label, key) in states" :key="key" :value="key">{{ label }}</option>
       </select>
-      <select v-if="topup" v-model="provider" :aria-label="text.service">
+      <select v-model="provider" :aria-label="text.service">
         <option value="">{{ text.allProviders }}</option>
         <option v-for="(label, key) in providers" :key="key" :value="key">{{ label }}</option>
       </select>
@@ -98,7 +98,7 @@ function funds(payment) {
         <table>
           <thead><tr>
             <th>{{ text.operation }}</th><th>{{ text.account }}</th>
-            <th v-if="topup">{{ text.service }}</th><th>{{ common.amount }}</th>
+            <th>{{ text.service }}</th><th>{{ common.amount }}</th>
             <th>{{ text.funds }}</th><th>{{ common.status }}</th><th>{{ text.step }}</th><th></th>
           </tr></thead>
           <tbody>
@@ -112,10 +112,10 @@ function funds(payment) {
                 <small v-if="topup">{{ p.buyer.username }}</small>
                 <small v-else>→ {{ p.merchant.display_name }}</small>
               </td>
-              <td v-if="topup" class="wrap">
+              <td class="wrap">
                 {{ p.provider_name }}
                 <small v-if="p.crypto_network">{{ report.networks[p.crypto_network] }}</small>
-                <small v-else>{{ p.provider_status }}</small>
+                <small v-else-if="p.provider_status">{{ p.provider_status }}</small>
               </td>
               <td><strong>{{ money(p.amount, p.currency) }}</strong></td>
               <td>{{ funds(p) }}</td>

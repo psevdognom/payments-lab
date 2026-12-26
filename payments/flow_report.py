@@ -21,7 +21,6 @@ from .flow_codes import (
     PendingKind,
 )
 from .models import Job, Payment, Scenario, State, TopUpState
-from .provider_codes import DEFAULT_TOPUP_PROVIDER
 from .statuses import DOUBLE_DELIVERY
 
 PAGE_SIZE = 250
@@ -139,6 +138,7 @@ def pending_jobs(operation, payment, now):
                 Action.PUBLISH_FAILED,
                 Action.JOB_FAILED,
                 Action.BROKER_WAIT,
+                Action.SERVICE_FAULT,
                 Action.EXPORTING,
             ],
         )
@@ -285,12 +285,14 @@ def report(operation, cursor):
             "amount": operation.amount,
             "currency": operation.currency,
             "scenario": operation.scenario,
-            "provider": getattr(operation, "provider", DEFAULT_TOPUP_PROVIDER),
+            "provider": operation.provider,
+            "provider_name": operation.provider_name,
+            "fault_service": operation.fault_service,
+            "fault_mode": operation.fault_mode,
             **(
                 {}
                 if payment
                 else {
-                    "provider_name": operation.provider_name,
                     "provider_reference": operation.provider_reference,
                     "provider_status": operation.provider_status,
                 }

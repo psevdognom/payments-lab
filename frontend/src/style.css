@@ -12,7 +12,8 @@ nav{display:flex;align-items:center;gap:.4rem 1rem;flex-wrap:wrap}nav a,nav butt
 nav a[aria-current]{text-decoration-thickness:3px}nav button{background:transparent;border-color:#7da39a}nav button:hover{background:#22594c}
 main{max-width:1180px;margin:2.5rem auto;padding:0 1.2rem}h1{font-size:clamp(2rem,4vw,3.4rem);line-height:1.06;letter-spacing:-.045em;margin:.5rem 0 1.5rem}
 h2{font-size:1.23rem;margin:0 0 1rem}section{border:1px solid var(--line);background:#fff;border-radius:14px;padding:1.4rem}
-.grid{display:grid;grid-template-columns:minmax(270px,1fr) minmax(0,2fr);gap:1rem;align-items:start}.list{margin-top:1rem}.scroll{overflow:auto}.narrow{max-width:32rem}
+.case-label{white-space:normal;min-width:10rem;max-width:18rem}
+.grid{display:grid;grid-template-columns:minmax(320px,5fr) minmax(0,7fr);gap:1rem;align-items:start}.list{margin-top:1rem}.scroll{overflow:auto}.narrow{max-width:32rem}
 label{display:block;font-weight:600;margin:.65rem 0 .25rem}input,select,button{font:inherit;border:1px solid #9eb3aa;border-radius:6px;padding:.55rem .7rem}
 input,select{width:100%;color:var(--ink);background:white}.pair{display:grid;grid-template-columns:2fr 1fr;gap:.6rem;align-items:end}
 a{color:var(--green)}button{cursor:pointer;color:var(--green);background:#f4f8f3}button:hover{background:#e0ede3}:focus-visible{outline:3px solid #dfa72d;outline-offset:2px}

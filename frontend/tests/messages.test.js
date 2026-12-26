@@ -64,3 +64,13 @@ test('outbox wait shows a delayed publication only after the job is due', () => 
   assert.match(labels.waitText(job, 12000), /уже 7 с · проверьте Relay и RabbitMQ/)
   assert.doesNotMatch(labels.waitText({ ...job, stage: 'received' }, 12000), /Relay/)
 })
+
+test('the flow shows the failure stage and how the provider recovers', () => {
+  const labels = flowLabels('Wise')
+  const data = { reason: 'Wise · Недоступен', fault_service: 'psp', fault_mode: 'before' }
+  const event = { action: 'service_fault', data }
+  assert.equal(labels.title(event), data.reason)
+  assert.match(labels.explanation(event), /повторит отправку/)
+  data.fault_mode = 'after'
+  assert.match(labels.explanation(event), /без повторной отправки/)
+})

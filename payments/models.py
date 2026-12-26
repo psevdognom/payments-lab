@@ -7,11 +7,17 @@ from django.utils import timezone
 
 from . import crypto
 from .messages import TopUpText
-from .provider_codes import DEFAULT_TOPUP_PROVIDER, TOPUP_PROVIDER_LABELS, Provider
+from .provider_codes import (
+    DEFAULT_TOPUP_PROVIDER,
+    PAYMENT_PROVIDER_LABELS,
+    TOPUP_PROVIDER_LABELS,
+    Provider,
+)
 from .statuses import (
     CURRENCIES,
     TOPUP_SCENARIOS,
     BrokerFault,
+    FaultMode,
     JobKind,
     Role,
     Scenario,
@@ -49,7 +55,21 @@ class AccountBalance(models.Model):
         ]
 
 
-class Payment(models.Model):
+class LabOperation(models.Model):
+    fault_service = models.CharField(max_length=16, blank=True, default="")
+    fault_mode = models.CharField(
+        max_length=8, choices=FaultMode.choices, blank=True, default=""
+    )
+
+    class Meta:
+        abstract = True
+
+
+class Payment(LabOperation):
+    provider = models.CharField(
+        max_length=8, choices=PAYMENT_PROVIDER_LABELS, default=Provider.MOCK
+    )
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     key = models.CharField(max_length=96)
     buyer = models.ForeignKey(
@@ -70,6 +90,10 @@ class Payment(models.Model):
     generation = models.PositiveIntegerField(default=0)
     created = models.DateTimeField(auto_now_add=True)
 
+    @property
+    def provider_name(self):
+        return self.get_provider_display()
+
     class Meta:
         constraints = [
             models.CheckConstraint(
@@ -83,7 +107,7 @@ class Payment(models.Model):
         ]
 
 
-class TopUp(models.Model):
+class TopUp(LabOperation):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     buyer = models.ForeignKey(Profile, on_delete=models.PROTECT, related_name="topups")
     key = models.CharField(max_length=96)
@@ -199,6 +223,7 @@ class WalletActivity(models.Model):
 
 
 class Job(models.Model):
+    fault_applied = models.BooleanField(default=False)
     payment = models.ForeignKey(Payment, null=True, on_delete=models.CASCADE)
     topup = models.OneToOneField(TopUp, null=True, on_delete=models.CASCADE)
     kind = models.CharField(max_length=8)

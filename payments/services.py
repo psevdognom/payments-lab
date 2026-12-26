@@ -13,7 +13,7 @@ from .errors import Errors
 from .flow_codes import Action, FlowOutcome, Node
 from .messages import PaymentText
 from .models import Entry, Job, Payment, Receipt, State
-from .provider_codes import Outcome
+from .provider_codes import Outcome, Provider
 from .statuses import JobKind
 
 log = logging.getLogger("payments.flow")
@@ -112,9 +112,26 @@ def schedule(payment, kind, delay=0, *, source=Node.WORKER, recovery=False):
 
 @transaction.atomic
 def create_payment(
-    key, amount, currency, scenario, *, buyer, merchant, submitted_at=None
+    key,
+    amount,
+    currency,
+    scenario,
+    *,
+    buyer,
+    merchant,
+    provider=Provider.MOCK,
+    fault_service="",
+    fault_mode="",
+    submitted_at=None
 ):
-    values = dict(amount=amount, currency=currency, scenario=scenario)
+    values = dict(
+        amount=amount,
+        currency=currency,
+        scenario=scenario,
+        provider=provider,
+        fault_service=fault_service,
+        fault_mode=fault_mode,
+    )
     payment, created = Payment.objects.get_or_create(
         buyer=buyer,
         merchant=merchant,

@@ -2,7 +2,7 @@ export const FlowOutcome = Object.freeze({
   OK: 'ok', ACTIVE: 'active', ERROR: 'error', WAIT: 'wait', SKIP: 'skip',
 })
 export const Action = Object.freeze({
-  REQUEST: 'request', FAILED: 'failed', PENDING: 'pending',
+  SERVICE_FAULT: 'service_fault', REQUEST: 'request', FAILED: 'failed', PENDING: 'pending',
   STEP: 'step', TRANSITION: 'transition', HISTORY: 'history',
   PSP_REQUEST: 'psp_request', PSP_RESULT: 'psp_result',
   PUBLISHING: 'publishing', JOB_READ: 'job_read', JOB_UPDATED: 'job_updated',

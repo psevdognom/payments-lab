@@ -19,6 +19,9 @@ TOPUP_PROVIDER_LABELS = {
     Provider.PAYPAL: "PayPal",
     Provider.CRYPTO: "Crypto",
 }
+PAYMENT_PROVIDER_LABELS = {
+    k: v for k, v in TOPUP_PROVIDER_LABELS.items() if k != Provider.CRYPTO
+}
 ASSET_LABELS = {"USDT": "USDT", "BTC": "Bitcoin (BTC)", "ETH": "Ethereum (ETH)"}
 NETWORK_LABELS = {"bitcoin": "Bitcoin", "ethereum": "Ethereum", "tron": "Tron"}
 

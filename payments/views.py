@@ -39,6 +39,7 @@ from . import (
     crypto,
     crypto_gateway,
     diagnostics,
+    faults,
     flow,
     flow_report,
     services,
@@ -64,7 +65,7 @@ from .models import (
     TopUpStep,
 )
 from .permissions import is_buyer, is_lab_admin
-from .provider_codes import TOPUP_PROVIDER_LABELS
+from .provider_codes import PAYMENT_PROVIDER_LABELS, TOPUP_PROVIDER_LABELS
 from .serializers import (
     AdminOrder,
     AdminTopUpOrder,
@@ -77,7 +78,7 @@ from .serializers import (
     TopUpView,
     WalletDialogEvent,
 )
-from .statuses import CacheResult
+from .statuses import CacheResult, FaultMode
 from .throttles import MerchantThrottle
 
 log = logging.getLogger("payments.panel")
@@ -367,6 +368,8 @@ def monitor_summary(page, states):
 class MonitorAPIView(SPAAPIView):
     def get(self, request):
         rows = visible_payments(request.user)
+        if provider := request.query_params.get("provider"):
+            rows = rows.filter(provider=provider)
         latest = FlowEvent.objects.filter(payment_id=OuterRef("pk")).order_by("-pk")
         rows = ordered_payments(rows).annotate(
             last_event=Subquery(
@@ -382,6 +385,7 @@ class MonitorAPIView(SPAAPIView):
         return Response(
             {
                 **monitor_summary(page, State),
+                "providers": PAYMENT_PROVIDER_LABELS,
                 "payments": [
                     {
                         **PaymentView(payment).data,
@@ -468,6 +472,9 @@ class PanelAPIView(SPAAPIView):
                     else None
                 ),
                 "scenarios": dict(Scenario.choices),
+                "providers": PAYMENT_PROVIDER_LABELS,
+                "fault_services": faults.PAYMENT_SERVICES,
+                "fault_modes": dict(FaultMode.choices),
                 "states": dict(State.choices),
                 "currencies": CURRENCIES,
                 "can_create": can_create,
@@ -504,6 +511,8 @@ class TopUpOptionsAPIView(SPAAPIView):
                     else []
                 ),
                 "currencies": CURRENCIES,
+                "fault_services": faults.TOPUP_SERVICES,
+                "fault_modes": dict(FaultMode.choices),
                 "cases": [
                     {
                         "scenario": scenario,
@@ -598,7 +607,15 @@ class PaymentDiagnosticsAPIView(SPAAPIView):
                     **PaymentView(payment).data,
                     "key": payment.key,
                     "state_label": payment.get_state_display(),
-                    "scenario_label": payment.get_scenario_display(),
+                    "scenario_label": (
+                        faults.describe(
+                            payment.fault_service,
+                            payment.fault_mode,
+                            payment.provider_name,
+                        )
+                        if payment.fault_service
+                        else payment.get_scenario_display()
+                    ),
                 },
                 "entries": list(
                     payment.entries.order_by("pk").values(
@@ -623,7 +640,43 @@ class PaymentDiagnosticsAPIView(SPAAPIView):
         )
 
 
+def unavailable(service, operation=None):
+    mode = FaultMode.AFTER if operation else FaultMode.BEFORE
+    reason = faults.describe(service, mode)
+    data = {
+        "code": ErrorCode.SERVICE_FAULT,
+        "fault_service": service,
+        "fault_mode": mode,
+    }
+    if operation:
+        faults.record(operation)
+        data["operation_id"] = str(operation.pk)
+        reason += ". " + Errors.FAULT_AFTER
+        flow.record(
+            operation,
+            Node.WEB,
+            Node.CLIENT,
+            Action.RESPONSE,
+            FlowOutcome.ERROR,
+            status_code=HTTPStatus.SERVICE_UNAVAILABLE,
+            reason=reason,
+        )
+    else:
+        reason += ". " + Errors.FAULT_BEFORE
+    return Response({**data, "detail": reason}, status=HTTPStatus.SERVICE_UNAVAILABLE)
+
+
 def order_response(operation, created, serializer, started):
+    if created and operation.fault_service in faults.ENTRY_SERVICES:
+        return unavailable(operation.fault_service, operation)
+    if created and operation.fault_service == Node.REDIS:
+        # The payment counter is advisory. Losing the invalidation must never undo the order.
+        if operation.fault_mode == FaultMode.AFTER:
+            try:
+                cache.delete(f"lab:payments:total:{operation.buyer_id}")
+            except RedisError:
+                log.warning("Redis cache invalidation failed", exc_info=True)
+        faults.record(operation)
     status = HTTPStatus.CREATED if created else HTTPStatus.OK
     data = serializer(operation).data
     flow.record(
@@ -647,7 +700,16 @@ def conflict_response(error, order, started):
         detail = {
             k: v
             for k, v in order.items()
-            if k in ("amount", "currency", "scenario", "provider", "broker_fault")
+            if k
+            in (
+                "amount",
+                "currency",
+                "scenario",
+                "provider",
+                "broker_fault",
+                "fault_service",
+                "fault_mode",
+            )
         }
         flow.record(
             operation,
@@ -735,6 +797,11 @@ class PaymentsAPIView(APIView):
         form = (AdminOrder if administrator else Order)(data=request.data)
         form.is_valid(raise_exception=True)
         order = dict(form.validated_data)
+        if (
+            order["fault_service"] in faults.ENTRY_SERVICES
+            and order["fault_mode"] == FaultMode.BEFORE
+        ):
+            return unavailable(order["fault_service"])
         if not administrator:
             order["buyer"] = request.user.profile
         try:
@@ -809,6 +876,11 @@ class TopUpsAPIView(APIView):
         form = (AdminTopUpOrder if administrator else TopUpOrder)(data=request.data)
         form.is_valid(raise_exception=True)
         order = dict(form.validated_data)
+        if (
+            order["fault_service"] in faults.ENTRY_SERVICES
+            and order["fault_mode"] == FaultMode.BEFORE
+        ):
+            return unavailable(order["fault_service"])
         if not administrator:
             order["buyer"] = request.user.profile
         try:

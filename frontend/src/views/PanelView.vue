@@ -2,13 +2,15 @@
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { request, session, url } from '../api'
-import { ErrorCode, HttpStatus, Operation, PaymentState, Role, Scenario } from '../codes'
+import { ErrorCode, HttpStatus, Operation, PaymentState, Provider, Role, Scenario } from '../codes'
 import { integer, money, shortId, time } from '../format'
 import { common } from '../messages/common'
 import { errors } from '../messages/errors'
 import { panelText, scenarioHelp } from '../messages/panel'
 import { usePolling } from '../usePolling'
 import { useFlow } from '../useFlow'
+import ServiceFault from '../components/ServiceFault.vue'
+import { faultLabel } from '../messages/faults'
 import FlowDialog from '../components/FlowDialog.vue'
 
 const { flow, openFlow, traceSubmission } = useFlow()
@@ -28,8 +30,11 @@ const buyer = ref('')
 const merchant = ref('')
 const amount = ref(12500)
 const currency = ref('')
+const fault = ref({})
+const provider = ref(Provider.MOCK)
 const scenario = ref(Scenario.TIMEOUT)
 const key = ref(crypto.randomUUID())
+let usedKey
 const result = ref('')
 const actionError = ref('')
 const submitting = ref(false)
@@ -109,24 +114,37 @@ function newKey() {
   result.value = ''
 }
 
+watch([provider, fault], () => {
+  if (key.value === usedKey) newKey()
+})
+
+function showPayment(id) {
+  usedKey = key.value
+  selected.value = id
+  if (administrator.value) void loadPanel()
+  else journal.refresh()
+  balancePoll.refresh()
+  detailPoll.refresh()
+}
+
 async function submitPayment() {
   if (submitting.value) return
   submitting.value = true
   result.value = panelText.sending
-  const body = { amount: amount.value, currency: currency.value, scenario: scenario.value, merchant_id: merchant.value }
+  const body = {
+    amount: amount.value, currency: currency.value, merchant_id: merchant.value, provider: provider.value,
+    scenario: fault.value.fault_service ? Scenario.SUCCESS : scenario.value, ...fault.value,
+  }
   if (administrator.value) body.buyer_id = buyer.value
   try {
     const { data, status } = await traceSubmission(body, () =>
       request('/api/payments/', { body, key: key.value, signal: actions.signal }))
     if (actions.signal.aborted) return
-    selected.value = data.id
+    showPayment(data.id)
     result.value = (status === HttpStatus.CREATED ? panelText.created : panelText.replayed) + ' · ' + shortId(data.id)
-    if (administrator.value) void loadPanel()
-    else journal.refresh()
-    balancePoll.refresh()
-    detailPoll.refresh()
   } catch (error) {
     if (!actions.signal.aborted) {
+      if (error.data?.code === ErrorCode.SERVICE_FAULT && error.data.operation_id) showPayment(error.data.operation_id)
       result.value = error.data?.code === ErrorCode.IDEMPOTENCY_CONFLICT ? errors.conflict(error.message) : error.message
     }
   } finally {
@@ -151,7 +169,7 @@ async function reconcile() {
 </script>
 
 <template>
-  <FlowDialog v-if="flow" :run="flow" :kind="Operation.PAYMENTS" @close="flow = null" />
+  <FlowDialog v-if="flow" :run="flow" :kind="Operation.PAYMENTS" :provider-name="panel.providers[flow.body?.provider]" @close="flow = null" />
   <h1>{{ panelText.heading }}</h1>
   <p class="muted">{{ administrator ? session.username + ' · ' + panelText.administrator : account?.display_name + ' · ' + account?.role_label }}</p>
   <p v-if="panelError" class="errorlist" role="alert">{{ panelError }} <button @click="loadPanel">{{ common.retry }}</button></p>
@@ -177,11 +195,18 @@ async function reconcile() {
             <div><label for="amount">{{ panelText.minorAmount }}</label><input id="amount" v-model.number="amount" type="number" min="1" max="1000000000000" required :disabled="submitting"></div>
             <div><label for="currency">{{ common.currency }}</label><select id="currency" v-model="currency" :disabled="submitting"><option v-for="item in panel.currencies" :key="item">{{ item }}</option></select></div>
           </div>
-          <label for="scenario">{{ panelText.scenario }}</label>
-          <select id="scenario" v-model="scenario" aria-describedby="scenario-help" :disabled="submitting">
-            <option v-for="(label, value) in panel.scenarios" :key="value" :value="value">{{ label }}</option>
+          <label for="payment-provider">{{ common.provider }}</label>
+          <select id="payment-provider" v-model="provider" :disabled="submitting">
+            <option v-for="(name, code) in panel.providers" :key="code" :value="code">{{ name }}</option>
           </select>
-          <p id="scenario-help" class="muted form-help">{{ scenarioHelp[scenario] }}</p>
+          <ServiceFault v-model="fault" :options="panel" :provider="panel.providers[provider]" :disabled="submitting" />
+          <div v-if="!fault.fault_service">
+            <label for="scenario">{{ panelText.scenario }}</label>
+            <select id="scenario" v-model="scenario" aria-describedby="scenario-help" :disabled="submitting">
+              <option v-for="(label, value) in panel.scenarios" :key="value" :value="value">{{ label }}</option>
+            </select>
+            <p id="scenario-help" class="muted form-help">{{ scenarioHelp[scenario] }}</p>
+          </div>
           <label for="key">{{ common.key }}</label>
           <div class="key">
             <input id="key" v-model="key" required maxlength="96" pattern="[A-Za-z0-9_.:\-]{1,96}" aria-describedby="key-help" :disabled="submitting">
@@ -223,6 +248,7 @@ async function reconcile() {
           <template v-if="detail">
             <button type="button" class="flow-open" @click="openFlow(detail.id)">{{ common.paymentFlow }}</button>
             <p>{{ counterparty(detail) }} · {{ panel.states[detail.state] }} · {{ panelText.counts(detail.charges, detail.checks) }}</p>
+            <p class="muted">{{ faultLabel(detail, panel) || (detail.provider_name + ' · ' + panel.scenarios[detail.scenario]) }}</p>
             <ol>
               <li v-for="(entry, index) in detail.history" :key="index">
                 {{ time(entry.created) }} · {{ entry.reason }}
@@ -252,7 +278,7 @@ async function reconcile() {
             <th scope="col">{{ common.id }}</th>
             <th v-if="!isBuyer" scope="col">{{ common.buyer }}</th>
             <th v-if="administrator || isBuyer" scope="col">{{ common.merchant }}</th>
-            <th scope="col">{{ common.amount }}</th><th scope="col">{{ common.scenario }}</th><th scope="col">{{ common.status }}</th><th scope="col">{{ common.attempts }}</th>
+            <th scope="col">{{ common.amount }}</th><th scope="col">{{ common.provider }}</th><th scope="col">{{ common.scenario }}</th><th scope="col">{{ common.status }}</th><th scope="col">{{ common.attempts }}</th>
           </tr></thead>
           <tbody>
             <tr v-for="item in rows" :key="item.id">
@@ -260,10 +286,10 @@ async function reconcile() {
                 <button class="flow-open" :aria-label="common.paymentFlow + ' ' + item.id" @click="selected = item.id; openFlow(item.id)">{{ common.flow }}</button></td>
               <td v-if="!isBuyer">{{ item.buyer?.display_name || '—' }}</td>
               <td v-if="administrator || isBuyer">{{ item.merchant.display_name }}</td>
-              <td>{{ money(item.amount, item.currency) }}</td><td>{{ panel.scenarios[item.scenario] }}</td>
+              <td>{{ money(item.amount, item.currency) }}</td><td>{{ item.provider_name }}</td><td class="case-label">{{ faultLabel(item, panel) || panel.scenarios[item.scenario] }}</td>
               <td>{{ panel.states[item.state] }}</td><td>{{ item.charges }} / {{ item.checks }}</td>
             </tr>
-            <tr v-if="!rows.length"><td :colspan="administrator ? 7 : 6">{{ panelText.empty }}</td></tr>
+            <tr v-if="!rows.length"><td :colspan="administrator ? 8 : 7">{{ panelText.empty }}</td></tr>
           </tbody>
         </table>
       </div>

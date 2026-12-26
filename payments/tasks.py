@@ -10,11 +10,11 @@ from pymongo import MongoClient
 from infrastructure.messages import Events
 from infrastructure.observability import log_event
 
-from . import flow, topups
+from . import faults, flow, topups
 from .flow_codes import Action, FlowOutcome, Node
 from .models import Job
 from .services import execute
-from .statuses import JobKind
+from .statuses import FaultMode, JobKind
 
 log = logging.getLogger(__name__)
 
@@ -58,7 +58,11 @@ def consume(job_id):
             )
         )
         try:
+            if faults.interrupt(job, worker, FaultMode.BEFORE):
+                return
             flow.record(fields, Node.RABBIT, worker, Action.RECEIVED, at=received_at)
+            if faults.interrupt(job, worker, FaultMode.AFTER):
+                return
             flow.record(
                 fields,
                 worker,
@@ -129,6 +133,8 @@ def _consume(job, fields):
     if job.wallet_activity_id is not None:
         _export_wallet_activity(job, fields)
         return
+    if faults.interrupt(job, Node.MONGO, FaultMode.BEFORE):
+        return
     entry = job.entry
     audit_client().payments.audit.update_one(
         {"_id": entry.pk},
@@ -142,6 +148,8 @@ def _consume(job, fields):
         },
         upsert=True,
     )
+    if faults.interrupt(job, Node.MONGO, FaultMode.AFTER):
+        return
     flow.record(
         fields,
         Node.MONGO,

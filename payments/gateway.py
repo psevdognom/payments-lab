@@ -9,11 +9,12 @@ from django.conf import settings
 from infrastructure.messages import Events
 from infrastructure.observability import log_event
 
-from . import flow
+from . import faults, flow
 from .flow_codes import Action, FlowOutcome, Node
 from .messages import ProviderText
-from .provider_codes import DEFAULT_TOPUP_PROVIDER, Outcome, ProviderAction
-from .statuses import JobKind
+from .models import Job, Payment
+from .provider_codes import DEFAULT_TOPUP_PROVIDER, Outcome, Provider, ProviderAction
+from .statuses import FaultMode, JobKind
 
 log = logging.getLogger(__name__)
 
@@ -81,10 +82,30 @@ class Result:
     provider_status: str = field(default="", kw_only=True)
 
 
+def submit_request(operation, send, *args, **kwargs):
+    """Lose the first outbound request or its reply at the transport boundary."""
+    if operation.fault_service != Node.PSP:
+        return send(*args, **kwargs)
+    if isinstance(operation, Payment):
+        first = operation.charges == 1
+    else:
+        first = Job.objects.filter(
+            topup=operation, generation=0, fault_applied=False, done=False
+        ).update(fault_applied=True)
+    if not first:
+        return send(*args, **kwargs)
+    if operation.fault_mode == FaultMode.AFTER:
+        response = send(*args, **kwargs)
+        if not response.ok:
+            return response
+    raise requests.ConnectionError(faults.record(operation))
+
+
 def contact(payment, action):
     endpoint = f"{settings.PSP_URL}/charges/{payment.pk}"
     fields = {
         "payment_id": str(payment.pk),
+        "provider": payment.provider,
         "action": action,
         "generation": payment.generation,
     }
@@ -95,15 +116,19 @@ def contact(payment, action):
         amount=payment.amount,
         currency=payment.currency,
         scenario=payment.scenario,
+        provider=payment.provider,
     )
     try:
         if action == JobKind.CHARGE:
-            response = requests.post(
+            response = submit_request(
+                payment,
+                requests.post,
                 endpoint,
                 json={
                     "amount": payment.amount,
                     "currency": payment.currency,
                     "scenario": payment.scenario,
+                    "provider": payment.provider,
                 },
                 timeout=(1, 1.5),
             )
@@ -135,6 +160,7 @@ def contact(payment, action):
                 data.get("payment_id") == str(payment.pk)
                 and data.get("amount") == payment.amount
                 and data.get("currency") == payment.currency
+                and data.get("provider", Provider.MOCK) == payment.provider
                 and data.get("state") in (Outcome.SUCCEEDED, Outcome.DECLINED)
             ):
                 return Result(
@@ -171,7 +197,9 @@ def submit_topup(topup, *, provider):
         idempotency="topup_id",
     )
     try:
-        response = requests.post(
+        response = submit_request(
+            topup,
+            requests.post,
             endpoint,
             json={
                 "amount": topup.amount,

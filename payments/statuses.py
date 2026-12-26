@@ -46,6 +46,11 @@ class TopUpState(TextChoices):
     EXPIRED = Outcome.EXPIRED, "Срок истёк"
 
 
+class FaultMode(TextChoices):
+    BEFORE = "before", "Недоступен"
+    AFTER = "after", "Недоступен после принятия запроса"
+
+
 class BrokerFault(TextChoices):
     NONE = "none", "Без сбоя RabbitMQ"
     SUBMIT = JobKind.SUBMIT, "RabbitMQ недоступен при отправке"

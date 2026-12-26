@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from . import crypto
+from . import crypto, faults
 from .errors import Errors
 from .models import (
     BrokerFault,
@@ -14,10 +14,41 @@ from .models import (
     TopUp,
     WalletActivity,
 )
-from .provider_codes import DEFAULT_TOPUP_PROVIDER, TOPUP_PROVIDER_LABELS, Provider
+from .provider_codes import (
+    DEFAULT_TOPUP_PROVIDER,
+    PAYMENT_PROVIDER_LABELS,
+    TOPUP_PROVIDER_LABELS,
+    Provider,
+)
+from .statuses import FaultMode
 
 
-class Order(serializers.Serializer):
+class LabOrder(serializers.Serializer):
+    fault_service = serializers.ChoiceField(
+        choices=tuple(faults.TOPUP_SERVICES), allow_blank=True, default=""
+    )
+    fault_mode = serializers.ChoiceField(
+        choices=FaultMode.values, allow_blank=True, default=""
+    )
+
+    def validate(self, attrs):
+        if bool(attrs["fault_service"]) != bool(attrs["fault_mode"]):
+            raise serializers.ValidationError(Errors.FAULT_PAIR)
+        if attrs["fault_service"] and (
+            attrs["scenario"] != Scenario.SUCCESS
+            or attrs.get("broker_fault", BrokerFault.NONE) != BrokerFault.NONE
+        ):
+            raise serializers.ValidationError(Errors.FAULT_SCENARIO)
+        return attrs
+
+
+class Order(LabOrder):
+    provider = serializers.ChoiceField(
+        choices=tuple(PAYMENT_PROVIDER_LABELS), default=Provider.MOCK
+    )
+    fault_service = serializers.ChoiceField(
+        choices=tuple(faults.PAYMENT_SERVICES), allow_blank=True, default=""
+    )
     amount = serializers.IntegerField(min_value=1, max_value=10**12)
     currency = serializers.ChoiceField(choices=CURRENCIES)
     scenario = serializers.ChoiceField(
@@ -40,7 +71,7 @@ class AdminOrder(Order, BuyerSelection):
     pass
 
 
-class TopUpOrder(serializers.Serializer):
+class TopUpOrder(LabOrder):
     amount = serializers.IntegerField(min_value=1, max_value=10**12)
     currency = serializers.ChoiceField(choices=CURRENCIES)
     scenario = serializers.ChoiceField(
@@ -72,6 +103,8 @@ class TopUpView(serializers.ModelSerializer):
             "amount",
             "currency",
             "scenario",
+            "fault_service",
+            "fault_mode",
             "provider",
             "provider_name",
             "provider_reference",
@@ -138,7 +171,11 @@ class PaymentView(serializers.ModelSerializer):
             "amount",
             "currency",
             "scenario",
+            "fault_service",
+            "fault_mode",
             "state",
+            "provider",
+            "provider_name",
             "charges",
             "checks",
             "created",

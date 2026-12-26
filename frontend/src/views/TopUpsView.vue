@@ -12,6 +12,8 @@ import { topUpText } from '../messages/topups'
 import { requestBurst } from '../requestBurst'
 import { usePolling } from '../usePolling'
 import CryptoInvoice from '../components/CryptoInvoice.vue'
+import ServiceFault from '../components/ServiceFault.vue'
+import { faultLabel } from '../messages/faults'
 import FlowDialog from '../components/FlowDialog.vue'
 import { useFlow } from '../useFlow'
 import '../topups.css'
@@ -33,6 +35,7 @@ const selectedId = computed(() => typeof route.query.id === 'string' ? route.que
 const ready = computed(() => Boolean(options.value && (!administrator || options.value.buyers.some(item => String(item.id) === buyer.value))))
 const amount = ref(12500)
 const currency = ref('')
+const fault = ref({})
 const method = ref(Provider.PAYPAL)
 const caseIndex = ref(0)
 const cases = computed(() => lab ? [
@@ -48,6 +51,13 @@ const provider = computed(() => asset.value ? Provider.CRYPTO : method.value)
 const network = ref('')
 const networks = computed(() => options.value?.crypto_networks[asset.value] || [])
 const key = ref(crypto.randomUUID())
+let acceptedKey
+watch([method, fault, network, amount, currency, caseIndex], () => {
+  if (key.value === acceptedKey) {
+    key.value = crypto.randomUUID()
+    result.value = ''
+  }
+})
 const result = ref('')
 const replayResult = ref('')
 const posting = ref(false)
@@ -133,6 +143,7 @@ const flowProvider = computed(() => {
 })
 
 function scenarioLabel(item) {
+  if (item.fault_service) return faultLabel(item, options.value)
   if (item.broker_fault && item.broker_fault !== BrokerFault.NONE) return options.value.broker_faults[item.broker_fault]
   return item.crypto_asset ? topUpText.testTransfer : options.value.scenarios[item.scenario]
 }
@@ -180,10 +191,12 @@ async function createTopUp() {
   posting.value = true
   result.value = topUpText.sending
   const activeBuyer = buyer.value
-  const body = { amount: amount.value, currency: currency.value, provider: provider.value }
+  const body = { amount: amount.value, currency: currency.value, provider: provider.value, ...fault.value }
   let count = 1
   if (provider.value === Provider.CRYPTO) {
     Object.assign(body, { scenario: Scenario.SUCCESS, broker_fault: BrokerFault.NONE, crypto_asset: asset.value, crypto_network: network.value })
+  } else if (fault.value.fault_service) {
+    Object.assign(body, { scenario: Scenario.SUCCESS, broker_fault: BrokerFault.NONE })
   } else {
     const { scenario, fault, count: requests } = cases.value[caseIndex.value]
     count = requests || 1
@@ -200,6 +213,11 @@ async function createTopUp() {
   } catch (error) {
     if (!controller.signal.aborted && activeBuyer === buyer.value) {
       result.value = error.status ? error.message : errors.retryTopUp
+      if (error.data?.code === ErrorCode.SERVICE_FAULT && error.data.operation_id) {
+        acceptedKey = key.value
+        await selectItem(error.data.operation_id)
+        refresh()
+      }
     }
   } finally {
     posting.value = false
@@ -208,7 +226,7 @@ async function createTopUp() {
 
 async function replay(conflict) {
   if (!detail.value || posting.value) return
-  const { id, key, amount, currency, provider, scenario, broker_fault, crypto_asset, crypto_network } = detail.value
+  const { id, key: originalKey, amount, currency, provider, scenario, broker_fault, crypto_asset, crypto_network, fault_service, fault_mode } = detail.value
   const activeBuyer = buyer.value
   const active = () => !controller.signal.aborted && buyer.value === activeBuyer && selectedId.value === id
   const changedAmount = amount < maxAmount ? amount + 1 : amount - 1
@@ -216,9 +234,10 @@ async function replay(conflict) {
   replayResult.value = common.sendingRequest
   try {
     const { status, data } = await postOrder({
-      amount: conflict ? changedAmount : amount, currency, provider, scenario, broker_fault, crypto_asset, crypto_network,
-    }, key)
+      amount: conflict ? changedAmount : amount, currency, provider, scenario, broker_fault, crypto_asset, crypto_network, fault_service, fault_mode,
+    }, originalKey)
     if (!active()) return
+    if (!conflict && data.id === id && key.value === originalKey) key.value = crypto.randomUUID()
     replayResult.value = !conflict && status === HttpStatus.OK && data.id === id
       ? topUpText.replayed(id)
       : topUpText.unexpected(status)
@@ -303,7 +322,8 @@ async function replay(conflict) {
                 </select>
               </div>
 
-              <fieldset v-else class="topup-cases">
+              <ServiceFault v-model="fault" :options="options" :provider="options.crypto_asset_labels[asset] || options.providers[provider]" />
+              <fieldset v-if="!asset && !fault.fault_service" class="topup-cases">
                 <legend>{{ lab ? topUpText.testCase : common.scenario }} · {{ options.providers[provider] }}</legend>
                 <label v-for="(item, index) in cases" :key="item.count || item.scenario + item.fault" class="topup-case">
                   <input v-model="caseIndex" type="radio" name="scenario" :value="index">
@@ -383,7 +403,7 @@ async function replay(conflict) {
                 <td><button type="button" :title="item.id" :aria-label="topUpText.order + ' ' + item.id" :aria-pressed="item.id === selectedId" @click="selectItem(item.id)">{{ shortId(item.id) }}</button>
                   <button class="flow-open" :aria-label="common.topUpFlow + ' ' + item.id" @click="selectItem(item.id); openFlow(item.id)">{{ common.flow }}</button></td>
                 <td>{{ dateTime(item.created) }}</td><td>{{ money(item.amount, item.currency) }}</td>
-                <td>{{ providerLabel(item) }}</td><td>{{ scenarioLabel(item) }}</td>
+                <td>{{ providerLabel(item) }}</td><td class="case-label">{{ scenarioLabel(item) }}</td>
                 <td><span class="topup-state" :data-state="item.state">{{ item.state_label }}</span></td>
               </tr>
             </tbody>

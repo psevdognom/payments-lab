@@ -1,5 +1,6 @@
 import re
 from dataclasses import dataclass
+from functools import partial
 from http import HTTPStatus
 
 import requests
@@ -39,7 +40,10 @@ def _request(topup, action, *, body=None):
         fields, method, route, provider=invoice.asset, **details
     )
     try:
-        response = requests.request(
+        send = requests.request
+        if action == ProviderAction.SUBMIT_INVOICE:
+            send = partial(gateway.submit_request, topup, send)
+        response = send(
             method,
             settings.PSP_URL + route.format(topup_id=topup.pk),
             json=body,

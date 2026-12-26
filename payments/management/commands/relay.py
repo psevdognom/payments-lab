@@ -18,13 +18,13 @@ from kombu.serialization import dumps
 from infrastructure.messages import Events
 from infrastructure.observability import log_event
 from infrastructure.rabbit import rabbit_client
-from payments import flow
+from payments import faults, flow
 from payments.errors import Errors
 from payments.flow_codes import Action, FlowOutcome, Node
 from payments.management.messages import CommandText
 from payments.messages import TopUpText
 from payments.models import Job, TopUpStep
-from payments.statuses import JobKind
+from payments.statuses import FaultMode, JobKind
 from payments.tasks import consume
 
 BROKER_RETRY_SECONDS = 6
@@ -161,9 +161,15 @@ def _publish_one(publish):
         operation = {"payment_id": str(job.payment_id)}
     queue = job.queue
     fields = dict(job_id=job.pk, kind=job.kind, generation=job.generation, queue=queue)
+    if faults.interrupt(job, Node.RELAY, FaultMode.BEFORE, **fields):
+        return True
     flow.record(
         operation, Node.RELAY, Node.POSTGRES, Action.RELAY_READ, at=now, **fields
     )
+    if faults.interrupt(job, Node.RELAY, FaultMode.AFTER, **fields):
+        return True
+    if faults.interrupt(job, Node.RABBIT, FaultMode.BEFORE, **fields):
+        return True
     fault_stage = topup is not None and topup.broker_fault == job.kind
     if fault_stage and not topup.steps.filter(kind=TopUpStep.Kind.BROKER_WAIT).exists():
         stage = (
@@ -224,6 +230,10 @@ def _publish_one(publish):
         message_id=message_id,
         **fields,
     )
+    if faults.interrupt(
+        job, Node.RABBIT, FaultMode.AFTER, message_id=message_id, **fields
+    ):
+        return True
     flow.record(
         operation,
         Node.RABBIT,

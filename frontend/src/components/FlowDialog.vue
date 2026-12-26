@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onMounted, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { panelActivity, request, url } from '../api'
-import { Asset, HttpStatus, Operation } from '../codes'
+import { Asset, ErrorCode, HttpStatus, Operation } from '../codes'
 import { Action, FlowOutcome, Playback, Service, Tab } from '../flowCodes'
 import { money, shortId } from '../format'
 import { clock, flowLabels, flowNodes } from '../flowLabels'
@@ -37,6 +37,11 @@ const rows = computed(() => {
   const { started, failure, body } = props.run
   const initial = [{ id: 'local', source: Service.CLIENT, target: Service.WEB, action: Action.REQUEST,
     created: started, outcome: failure ? FlowOutcome.ERROR : FlowOutcome.ACTIVE, data: { ...body, method: 'POST', route: '/api/' + props.kind + '/' } }]
+  if (failure?.code === ErrorCode.SERVICE_FAULT) initial.push({
+    id: 'fault', action: Action.SERVICE_FAULT, outcome: FlowOutcome.ERROR, created: failure.created,
+    source: body.fault_service === Service.WEB ? Service.CLIENT : Service.WEB, target: body.fault_service,
+    data: { ...body, reason: failure.message },
+  })
   if (failure) initial.push({ id: 'failure', source: Service.WEB, target: Service.CLIENT, action: Action.FAILED,
     created: failure.created, outcome: FlowOutcome.ERROR, data: failure })
   return initial
@@ -60,7 +65,7 @@ const status = computed(() => {
   if (props.run.failure && !props.run.id) return props.run.failure.message
   const item = operation.value
   if (!item) return props.run.id ? common.loadingHistory : common.sendingRequest
-  if (props.run.failure) return item.label + ' · ' + flowText.conflict
+  if (props.run.failure) return item.label + ' · ' + (props.run.failure.code === ErrorCode.IDEMPOTENCY_CONFLICT ? flowText.conflict : props.run.failure.message)
   return props.run.status === HttpStatus.OK ? item.label + ' · ' + flowText.replayed : item.label
 })
 
@@ -198,7 +203,7 @@ onScopeDispose(() => {
               <span v-if="operation">{{ money(operation.amount, operation.currency) }}</span>
             </h2>
             <div class="flow-summary">
-              <strong v-if="topup">{{ provider }}<template v-if="network && operation.crypto_asset === Asset.USDT"> · {{ network }}</template></strong>
+              <strong>{{ provider }}<template v-if="network && operation.crypto_asset === Asset.USDT"> · {{ network }}</template></strong>
               <span class="code" v-if="run.id" :title="run.id">{{ shortId(run.id) }}</span>
               <span role="status">{{ status }}</span>
             </div>

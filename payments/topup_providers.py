@@ -3,6 +3,7 @@ import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from decimal import Decimal
+from functools import partial
 from http import HTTPStatus
 
 import requests
@@ -89,6 +90,8 @@ def request(topup, action, route, *, headers=None, **kwargs):
         if post:
             headers = {"X-Lab-Scenario": topup.scenario, **(headers or {})}
         send = requests.post if post else requests.get
+        if action == JobKind.SUBMIT:
+            send = partial(gateway.submit_request, topup, send)
         response = send(
             endpoint, headers=headers, timeout=(1, 1.5), allow_redirects=False, **kwargs
         )

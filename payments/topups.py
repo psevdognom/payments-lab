@@ -45,6 +45,8 @@ def create_topup(
     *,
     buyer,
     broker_fault=BrokerFault.NONE,
+    fault_service="",
+    fault_mode="",
     provider=DEFAULT_TOPUP_PROVIDER,
     crypto_asset=None,
     crypto_network=None,
@@ -56,6 +58,8 @@ def create_topup(
         currency=currency,
         scenario=scenario,
         broker_fault=broker_fault,
+        fault_service=fault_service,
+        fault_mode=fault_mode,
         provider=provider,
     )
     has_crypto_details = crypto_asset is not None or crypto_network is not None

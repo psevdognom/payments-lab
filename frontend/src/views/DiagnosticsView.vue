@@ -38,6 +38,7 @@ watch(() => route.params.paymentId, async (id, _, cleanup) => {
           <dt>{{ common.buyer }}</dt><dd>{{ report.payment.buyer?.display_name || '—' }}</dd>
           <dt>{{ common.merchant }}</dt><dd>{{ report.payment.merchant.display_name }}</dd>
           <dt>{{ common.amount }}</dt><dd>{{ report.payment.amount }} {{ report.payment.currency }} × 0,01</dd>
+          <dt>{{ common.provider }}</dt><dd>{{ report.payment.provider_name }}</dd>
           <dt>{{ common.scenario }}</dt><dd>{{ report.payment.scenario_label }}</dd>
           <dt>{{ common.status }}</dt><dd>{{ report.payment.state_label }}</dd>
           <dt>{{ common.attempts }}</dt><dd>{{ report.payment.charges }} / {{ report.payment.checks }}</dd>

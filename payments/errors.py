@@ -4,6 +4,7 @@ from enum import StrEnum
 
 
 class ErrorCode(StrEnum):
+    SERVICE_FAULT = "service_fault"
     IDEMPOTENCY_CONFLICT = "idempotency_conflict"
     INSUFFICIENT_FUNDS = "insufficient_funds"
     INVOICE_PENDING = "invoice_pending"
@@ -21,6 +22,10 @@ class ErrorCode(StrEnum):
 
 
 class Errors:
+    FAULT_PAIR = "Укажите сервис и момент сбоя вместе."
+    FAULT_SCENARIO = "Для имитации сбоя выберите сценарий успеха без других сбоев."
+    FAULT_BEFORE = "Запрос не принят. Отключите сбой и повторите отправку."
+    FAULT_AFTER = "Операция сохранена. Повторите запрос с тем же ключом."
     INVALID_KEY = "Нужен Idempotency-Key из 1–96 символов A–Z, a–z, 0–9, _, ., :, -"
     KEY_CONFLICT = "Этот ключ уже использован с другими параметрами"
     FINAL_STATE_CONFLICT = "Противоречащий финальный статус"
