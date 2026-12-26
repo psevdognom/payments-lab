@@ -16,6 +16,7 @@ const router = createRouter({
     page('/login/', 'login', () => import('./views/LoginView.vue'), { public: true }),
     page('/', 'panel', () => import('./views/PanelView.vue')),
     page('/monitor/', 'monitor', () => import('./views/MonitorView.vue')),
+    page('/monitor/topups/', 'topupMonitor', () => import('./views/MonitorView.vue'), { lab: true }),
     page('/profile/', 'profile', () => import('./views/ProfileView.vue')),
     page('/statistics/', 'statistics', () => import('./views/StatisticsView.vue')),
     page('/topups/', 'topups', () => import('./views/TopUpsView.vue'), { buyer: true }),
