@@ -394,11 +394,24 @@ class MonitorAPIView(SPAAPIView):
         )
 
 
+def current_topup_step(topup):
+    # A completed submission can already have a verification queued.
+    if topup.last_step in (
+        TopUpStep.Kind.ACCEPTED,
+        TopUpStep.Kind.SUBMIT,
+        TopUpStep.Kind.VERIFY,
+    ):
+        job = getattr(topup, "job", None)
+        if job and not job.done:
+            return job.kind
+    return topup.last_step
+
+
 class TopUpMonitorAPIView(SPAAPIView):
     permission_classes = [HasTopUpAccess]
 
     def get(self, request):
-        rows = TopUp.objects.select_related("buyer__user", "crypto_invoice")
+        rows = TopUp.objects.select_related("buyer__user", "crypto_invoice", "job")
         if is_lab_admin(request.user):
             # The flow API accepts active buyers as the administrator's selection.
             rows = rows.filter(buyer__role=Role.BUYER, buyer__user__is_active=True)
@@ -422,7 +435,7 @@ class TopUpMonitorAPIView(SPAAPIView):
                     {
                         **TopUpView(topup).data,
                         "buyer": account_data(topup.buyer),
-                        "last_step": topup.last_step,
+                        "current_step": current_topup_step(topup),
                     }
                     for topup in page
                 ],

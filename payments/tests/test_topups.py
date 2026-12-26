@@ -66,7 +66,7 @@ class TopUpAPI(PaymentFixtures):
         (row,) = response.json()["topups"]
         self.assertEqual(row["id"], topup_id)
         self.assertEqual(row["buyer"]["id"], self.buyer.pk)
-        self.assertEqual(row["last_step"], "accepted")
+        self.assertEqual(row["current_step"], "submit")
         self.assertEqual(row["provider_name"], "Wise")
         self.assertNotIn("key", row)
         self.assertEqual(self.api.get(monitor, {"q": "other-user"}).data["total"], 0)
@@ -413,10 +413,10 @@ class TopUpWorker(PaymentFixtures):
             timer.sleep.assert_called_with(24)
             rng.uniform.assert_called_with(20, 30)
             buyers = get_user_model().objects.filter(
-                username__startswith="topup-buyer-"
+                username__startswith="demo-buyer-topup-"
             )
             self.assertEqual(buyers.count(), 5)
-            buyer = buyers.get(username="topup-buyer-1")
+            buyer = buyers.get(username="demo-buyer-topup-1")
             password = buyer.password
             call_command("generate_topups", count=1, stdout=output)
             self.assertEqual(buyers.count(), 5)
@@ -428,12 +428,14 @@ class TopUpWorker(PaymentFixtures):
             consume.run(topup.job.pk)
             consume.run(topup.job.pk)
             consume.run(topup.job.pk)
-        self.assertEqual(amounts(buyer.profile, topup.currency), (4 * 12345, 0))
+        self.assertEqual(
+            amounts(buyer.profile, generate_topups.CURRENCIES[0]), (4 * 12345, 0)
+        )
         api = APIClient()
         api.force_login(buyer)
         rows = api.get("/api/monitor/topups/", {"state": "succeeded"}).data["topups"]
         self.assertEqual(len(rows), 4)
-        self.assertTrue(all(row["last_step"] == "credit" for row in rows))
+        self.assertTrue(all(row["current_step"] == "credit" for row in rows))
 
     def test_generator_sends_the_exact_crypto_invoice_to_the_local_wallet(self):
         def publish_invoice(delay):
@@ -446,7 +448,9 @@ class TopUpWorker(PaymentFixtures):
             generate_topups, "random"
         ) as rng:
             timer.sleep.side_effect = publish_invoice
-            rng.choice.side_effect = lambda items: items[-1]
+            rng.choice.side_effect = lambda items: (
+                Provider.CRYPTO if items == tuple(Provider) else items[0]
+            )
             rng.randint.return_value = 9876
             call_command("generate_topups", count=1, stdout=StringIO())
             topup = TopUp.objects.get()

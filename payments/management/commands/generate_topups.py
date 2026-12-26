@@ -78,7 +78,7 @@ class Command(BaseCommand):
         self.stdout.write(CommandText.TOPUP_STOPPED.format(count=created))
 
     def buyer(self, number):
-        username = f"topup-buyer-{number}"
+        username = f"demo-buyer-topup-{number}"
         try:
             profile, password = ensure_account(
                 username, Role.BUYER, CommandText.TOPUP_BUYER.format(number=number)

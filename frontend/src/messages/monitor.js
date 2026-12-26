@@ -5,7 +5,7 @@ export const monitor = {
   search: 'ID платежа или аккаунт',
   all: 'Все статусы',
   found: 'Платежей',
-  payment: 'Платёж',
+  operation: 'Платёж',
   account: 'Покупатель → мерчант',
   funds: 'Средства',
   step: 'Текущий шаг',
@@ -24,7 +24,7 @@ export const topupMonitor = {
   heading: 'Мониторинг пополнений',
   search: 'ID пополнения или аккаунт',
   found: 'Пополнений',
-  payment: 'Пополнение',
+  operation: 'Пополнение',
   account: 'Аккаунт',
   empty: 'Пополнений не найдено',
 }

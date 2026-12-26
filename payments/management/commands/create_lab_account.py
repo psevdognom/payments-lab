@@ -19,7 +19,7 @@ class Command(BaseCommand):
         username = options["username"]
         display_name = options["display_name"].strip()
         if username == ARCHIVE_USERNAME or username.startswith(
-            ("demo-buyer-", "demo-merchant-", "topup-buyer-")
+            ("demo-buyer-", "demo-merchant-")
         ):
             raise CommandError(CommandErrors.RESERVED_USERNAME)
         try:

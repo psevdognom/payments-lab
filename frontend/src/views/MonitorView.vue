@@ -33,7 +33,7 @@ const selected = computed(() => {
   const id = route.query[selectionKey]
   return typeof id === 'string' ? id : ''
 })
-const buyer = computed(() => typeof route.query.buyer_id === 'string' ? route.query.buyer_id : '')
+const buyer = computed(() => topup && typeof route.query.buyer_id === 'string' ? route.query.buyer_id : '')
 
 function details(row) {
   const query = { [selectionKey]: row.id }
@@ -97,7 +97,7 @@ function funds(payment) {
       <div class="scroll">
         <table>
           <thead><tr>
-            <th>{{ text.payment }}</th><th>{{ text.account }}</th>
+            <th>{{ text.operation }}</th><th>{{ text.account }}</th>
             <th v-if="topup">{{ text.service }}</th><th>{{ common.amount }}</th>
             <th>{{ text.funds }}</th><th>{{ common.status }}</th><th>{{ text.step }}</th><th></th>
           </tr></thead>
@@ -121,8 +121,8 @@ function funds(payment) {
               <td>{{ funds(p) }}</td>
               <td><span class="tag" :class="p.state">{{ report.states[p.state] }}</span></td>
               <td v-if="topup" class="wrap">
-                {{ report.steps[p.last_step] }}
-                <small>{{ p.last_step === StepKind.BROKER_WAIT ? topUpText.brokerWait : p.reason }}</small>
+                {{ report.steps[p.current_step] }}
+                <small>{{ p.current_step === StepKind.BROKER_WAIT ? topUpText.brokerWait : p.reason }}</small>
               </td>
               <td v-else class="wrap">{{ steps[p.state] }}<small v-if="p.last_event">{{ labels.title(p.last_event) }}</small></td>
               <td aria-hidden="true">›</td>
