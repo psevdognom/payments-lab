@@ -15,18 +15,20 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import connection, connections
 from django.db.migrations.executor import MigrationExecutor
-from django.test import SimpleTestCase, TransactionTestCase
+from django.test import LiveServerTestCase, SimpleTestCase, TransactionTestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 
 from mock_psp import crypto_invoices, server
 from payments import balances, crypto, crypto_gateway, gateway, topups
 from payments.flow_codes import Action
+from payments.management import generator
 from payments.management.commands import generate_topups
 from payments.management.commands.relay import publish_one
 from payments.models import (
     AccountBalance,
     CryptoInvoice,
+    FlowEvent,
     Job,
     Role,
     TopUp,
@@ -371,7 +373,7 @@ class TopUpAPI(PaymentFixtures):
         self.assertEqual(self.post().status_code, 400)
 
 
-class TopUpWorker(PaymentFixtures):
+class LocalPSP:
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
@@ -392,10 +394,11 @@ class TopUpWorker(PaymentFixtures):
     def setUp(self):
         self.enterContext(self.settings(PSP_URL=self.psp_url))
 
-    def create(self, scenario="success", key="topup", currency="RUB", provider="mock"):
-        return topups.create_topup(
-            key, 100, currency, scenario, buyer=self.buyer, provider=provider
-        )[0]
+
+class TopUpGeneratorTests(LocalPSP, LiveServerTestCase):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(self.settings(LAB_SERVER_URL=self.live_server_url))
 
     def test_generator_pacing_accounts_and_credit(self):
         with self.assertRaises(CommandError):
@@ -406,12 +409,14 @@ class TopUpWorker(PaymentFixtures):
         ) as rng:
             rng.choice.side_effect = lambda items: items[0]
             rng.randint.return_value = 12345
-            rng.uniform.return_value = 24
+            self.enterContext(patch.object(generator, "time", timer))
+            self.enterContext(patch.object(generator, "random", rng))
+            rng.uniform.return_value = 2.5
             timer.monotonic.return_value = 100
             call_command("generate_topups", count=3, stdout=output)
             self.assertEqual(timer.sleep.call_count, 2)
-            timer.sleep.assert_called_with(24)
-            rng.uniform.assert_called_with(20, 30)
+            timer.sleep.assert_called_with(2.5)
+            rng.uniform.assert_called_with(2, 3)
             buyers = get_user_model().objects.filter(
                 username__startswith="demo-buyer-topup-"
             )
@@ -423,6 +428,9 @@ class TopUpWorker(PaymentFixtures):
             buyer.refresh_from_db()
             self.assertEqual(buyer.password, password)
         self.assertEqual(TopUp.objects.values("key").distinct().count(), 4)
+        self.assertEqual(
+            FlowEvent.objects.filter(action=Action.REQUEST, data__route=URL).count(), 4
+        )
         self.assertFalse(AccountBalance.objects.filter(profile=buyer.profile).exists())
         for topup in TopUp.objects.all():
             consume.run(topup.job.pk)
@@ -438,22 +446,30 @@ class TopUpWorker(PaymentFixtures):
         self.assertTrue(all(row["current_step"] == "credit" for row in rows))
 
     def test_generator_sends_the_exact_crypto_invoice_to_the_local_wallet(self):
-        def publish_invoice(delay):
-            self.assertEqual(delay, 1)
+        def publish_invoice(started):
             consume.run(TopUp.objects.get().job.pk)
 
         with patch.object(
             crypto_invoices, "now", return_value=1_800_000_000
-        ) as clock, patch.object(generate_topups, "time") as timer, patch.object(
+        ) as clock, patch.object(
+            generate_topups, "wait_for_next", publish_invoice
+        ), patch.object(
             generate_topups, "random"
         ) as rng:
-            timer.sleep.side_effect = publish_invoice
+            providers = iter((Provider.CRYPTO, Provider.MOCK))
             rng.choice.side_effect = lambda items: (
-                Provider.CRYPTO if items == tuple(Provider) else items[0]
+                next(providers) if items == tuple(Provider) else items[0]
             )
             rng.randint.return_value = 9876
-            call_command("generate_topups", count=1, stdout=StringIO())
-            topup = TopUp.objects.get()
+            call_command("generate_topups", count=2, stdout=StringIO())
+            topup = TopUp.objects.get(provider=Provider.CRYPTO)
+            self.assertTrue(
+                FlowEvent.objects.filter(
+                    topup=topup,
+                    action=Action.REQUEST,
+                    data__route=f"/api/topups/{topup.pk}/simulate-transfer/",
+                ).exists()
+            )
             self.assertEqual(topup.provider, Provider.CRYPTO)
             self.assertIn(
                 topup.crypto_invoice.network,
@@ -463,6 +479,13 @@ class TopUpWorker(PaymentFixtures):
             clock.return_value += 30
             consume.run(topup.job.pk)
             self.assertEqual(amounts(topup.buyer, topup.currency), (9876, 0))
+
+
+class TopUpWorker(LocalPSP, PaymentFixtures):
+    def create(self, scenario="success", key="topup", currency="RUB", provider="mock"):
+        return topups.create_topup(
+            key, 100, currency, scenario, buyer=self.buyer, provider=provider
+        )[0]
 
     def test_success_decline_and_lost_response_through_http(self):
         self.check_scenarios("mock")

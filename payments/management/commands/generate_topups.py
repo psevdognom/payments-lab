@@ -1,24 +1,24 @@
 import random
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from decimal import Decimal
-from http import HTTPStatus
+from threading import Event
 from uuid import uuid4
 
 from django.core.management.base import BaseCommand, CommandError
-from django.db import close_old_connections, connection
 
-from payments import crypto, crypto_gateway, topups, wallet_activity
+from payments import crypto
 from payments.lab_accounts import ensure_account
+from payments.management.generator import buyer_api, wait_for_next
 from payments.management.messages import CommandErrors, CommandText
-from payments.models import CURRENCIES, Role, Scenario, TopUp
+from payments.models import CURRENCIES, Role, Scenario
 from payments.provider_codes import Provider
 
 
-def random_order(buyers):
+def random_order():
     provider = random.choice(tuple(Provider))
     order = {
-        "key": f"lab-topup:{uuid4().hex}",
-        "buyer": random.choice(buyers),
         "amount": random.randint(1000, 50000),
         "currency": random.choice(CURRENCIES),
         "provider": provider,
@@ -44,37 +44,47 @@ class Command(BaseCommand):
         if count is not None and count < 1:
             raise CommandError(CommandErrors.INVALID_COUNT)
         created = 0
-        try:
-            buyers = [self.buyer(number) for number in range(1, 6)]
-            self.stdout.write(CommandText.TOPUP_RUNNING)
-            while count is None or created < count:
-                if not connection.in_atomic_block:
-                    close_old_connections()
-                started = time.monotonic()
-                topup, _ = topups.create_topup(**random_order(buyers))
-                created += 1
-                provider = topup.provider_name
-                if topup.provider == Provider.CRYPTO:
-                    provider += (
-                        " · " + crypto.NETWORK_LABELS[topup.crypto_invoice.network]
+        stop = Event()
+        with ExitStack() as stack:
+            try:
+                buyers = [self.buyer(number) for number in range(1, 6)]
+                clients = {
+                    buyer: stack.enter_context(buyer_api(buyer)) for buyer in buyers
+                }
+                # A slow invoice must not delay the next order. Drain pending
+                # transfers before closing the buyer sessions on --count.
+                pool = stack.enter_context(ThreadPoolExecutor(max_workers=8))
+                self.stdout.write(CommandText.TOPUP_RUNNING)
+                while count is None or created < count:
+                    started = time.monotonic()
+                    buyer = random.choice(buyers)
+                    api = clients[buyer]
+                    topup = api(
+                        "POST",
+                        "/api/topups/",
+                        json=random_order(),
+                        key=f"lab-topup:{uuid4().hex}",
+                    ).json()
+                    created += 1
+                    provider = topup["provider_name"]
+                    if topup["provider"] == Provider.CRYPTO:
+                        provider += (
+                            " · " + crypto.NETWORK_LABELS[topup["crypto_network"]]
+                        )
+                        pool.submit(self.simulate_transfer, api, topup["id"], stop)
+                    self.stdout.write(
+                        CommandText.TOPUP_CREATED.format(
+                            username=buyer.user.username,
+                            amount=Decimal(topup["amount"]) / 100,
+                            currency=topup["currency"],
+                            provider=provider,
+                            id=topup["id"],
+                        )
                     )
-                self.stdout.write(
-                    CommandText.TOPUP_CREATED.format(
-                        username=topup.buyer.user.username,
-                        amount=Decimal(topup.amount) / 100,
-                        currency=topup.currency,
-                        provider=provider,
-                        id=topup.pk,
-                    )
-                )
-                if topup.provider == Provider.CRYPTO:
-                    self.simulate_transfer(topup.pk)
-                if created != count:
-                    # Include time spent waiting for an invoice in the interval.
-                    delay = random.uniform(20, 30) - (time.monotonic() - started)
-                    time.sleep(max(0, delay))
-        except KeyboardInterrupt:
-            pass
+                    if created != count:
+                        wait_for_next(started)
+            except KeyboardInterrupt:
+                stop.set()
         self.stdout.write(CommandText.TOPUP_STOPPED.format(count=created))
 
     def buyer(self, number):
@@ -85,38 +95,29 @@ class Command(BaseCommand):
             )
         except ValueError as error:
             raise CommandError(str(error)) from error
-        if not profile.user.is_active or profile.user.is_staff:
-            raise CommandError(
-                CommandErrors.INVALID_TEST_BUYER.format(username=username)
-            )
         if password:
             self.stdout.write(
                 CommandText.NEW_BUYER.format(username=username, password=password)
             )
         return profile
 
-    def simulate_transfer(self, topup_id):
-        # Only the worker can publish a valid invoice and credit the balance.
-        for _ in range(15):
-            time.sleep(1)
-            topup = TopUp.objects.select_related("crypto_invoice", "buyer").get(
-                pk=topup_id
-            )
-            invoice = topup.crypto_invoice
-            if invoice.expires_at is not None:
-                break
-        else:
+    def simulate_transfer(self, api, topup_id, stop):
+        path = f"/api/topups/{topup_id}/"
+        try:
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                if stop.wait(1):
+                    return
+                invoice = api("GET", path).json()["crypto_invoice"]
+                if invoice["expires_at"]:
+                    transfer = {
+                        field: invoice[field]
+                        for field in ("asset", "network", "destination", "amount")
+                    }
+                    api("POST", path + "simulate-transfer/", json=transfer)
+                    return
             self.stderr.write(CommandErrors.INVOICE_TIMEOUT.format(id=topup_id))
-            return
-        transfer = {
-            "asset": invoice.asset,
-            "network": invoice.network,
-            "destination": invoice.destination,
-            "units": str(int(invoice.units)),
-        }
-        status, result = crypto_gateway.send_transfer(topup, transfer)
-        wallet_activity.record_transfer(topup, topup.buyer.user_id, status, result)
-        if status not in (HTTPStatus.OK, HTTPStatus.CREATED):
+        except (CommandError, KeyError, ValueError, TypeError) as error:
             self.stderr.write(
-                CommandErrors.TRANSFER_FAILED.format(id=topup_id, result=result)
+                CommandErrors.TRANSFER_FAILED.format(id=topup_id, result=error)
             )

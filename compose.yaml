@@ -103,6 +103,7 @@ services:
     environment:
       <<: *env
       APP_SERVICE: web
+      LAB_SERVER_URL: http://web:8000
     command: sh -c "python manage.py migrate --noinput && python manage.py runserver 0.0.0.0:8000 --noreload --nostatic"
     ports:
       - "127.0.0.1:${WEB_PORT:-8000}:8000"

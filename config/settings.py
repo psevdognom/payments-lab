@@ -78,6 +78,7 @@ CELERY_WORKER_PREFETCH_MULTIPLIER = 1
 CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
 CELERY_WORKER_HIJACK_ROOT_LOGGER = False
 CELERY_WORKER_REDIRECT_STDOUTS = False
+LAB_SERVER_URL = os.getenv("LAB_SERVER_URL", "http://127.0.0.1:8000")
 PSP_URL = os.getenv("PSP_URL", "http://localhost:9000")
 WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "change-this-local-lab-secret")
 MONGO_URL = os.getenv("MONGO_URL", "mongodb://localhost:27017")

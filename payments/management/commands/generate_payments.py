@@ -1,13 +1,15 @@
 import random
 import time
 from decimal import Decimal
+from http import HTTPStatus
 from uuid import uuid4
 
 from django.core.management.base import BaseCommand, CommandError
-from django.db import close_old_connections, connection, transaction
+from django.db import close_old_connections
 
-from payments import services
+from payments.errors import ErrorCode
 from payments.lab_accounts import ensure_account
+from payments.management.generator import APIError, buyer_api, wait_for_next
 from payments.management.messages import CommandErrors, CommandText
 from payments.models import AccountBalance, CURRENCIES, Profile, Role, Scenario
 
@@ -18,15 +20,15 @@ def merchants():
     )
 
 
-@transaction.atomic
 def random_payment():
-    # Keep the available amount stable until create_payment reserves the funds.
+    # Only the HTTP server may lock and reserve funds.
     balance = (
         AccountBalance.objects.select_related("profile__user")
-        .select_for_update(of=("self",))
         .filter(
             profile__role=Role.BUYER,
             profile__user__is_active=True,
+            profile__user__is_staff=False,
+            profile__user__is_superuser=False,
             currency__in=CURRENCIES,
             available__gt=0,
         )
@@ -38,15 +40,23 @@ def random_payment():
     merchant = merchants().order_by("?").first()
     if merchant is None:
         raise CommandError(CommandErrors.NO_ACTIVE_MERCHANT)
-    payment, _ = services.create_payment(
-        key=f"lab-payment:{uuid4().hex}",
-        buyer=balance.profile,
-        merchant=merchant,
-        amount=random.randint(1, min(balance.available, 10**12)),
-        currency=balance.currency,
-        scenario=Scenario.SUCCESS,
+    order = {
+        "merchant_id": merchant.pk,
+        "amount": random.randint(1, min(balance.available, 10**12)),
+        "currency": balance.currency,
+        "scenario": Scenario.SUCCESS,
+    }
+    with buyer_api(balance.profile) as api:
+        payment = api(
+            "POST", "/api/payments/", json=order, key=f"lab-payment:{uuid4().hex}"
+        ).json()
+    return CommandText.PAYMENT_CREATED.format(
+        buyer=balance.profile.user.username,
+        merchant=merchant.user.username,
+        amount=Decimal(payment["amount"]) / 100,
+        currency=payment["currency"],
+        id=payment["id"],
     )
-    return payment
 
 
 class Command(BaseCommand):
@@ -66,30 +76,28 @@ class Command(BaseCommand):
                 self.create_demo_merchants()
             self.stdout.write(CommandText.PAYMENT_RUNNING)
             while count is None or created < count:
-                if not connection.in_atomic_block:
-                    close_old_connections()
+                close_old_connections()
                 started = time.monotonic()
-                payment = random_payment()
-                if payment is None:
+                try:
+                    message = random_payment()
+                except APIError as error:
+                    # Another request may have spent the selected balance.
+                    if (
+                        error.status != HTTPStatus.CONFLICT
+                        or error.code != ErrorCode.INSUFFICIENT_FUNDS
+                    ):
+                        raise
+                    message = None
+                if message is None:
                     if not waiting:
                         self.stdout.write(CommandText.WAIT_FOR_FUNDS)
                     waiting = True
-                    time.sleep(5)
-                    continue
-                waiting = False
-                created += 1
-                self.stdout.write(
-                    CommandText.PAYMENT_CREATED.format(
-                        buyer=payment.buyer.user.username,
-                        merchant=payment.merchant.user.username,
-                        amount=Decimal(payment.amount) / 100,
-                        currency=payment.currency,
-                        id=payment.pk,
-                    )
-                )
+                else:
+                    waiting = False
+                    created += 1
+                    self.stdout.write(message)
                 if created != count:
-                    delay = random.uniform(20, 30) - (time.monotonic() - started)
-                    time.sleep(max(0, delay))
+                    wait_for_next(started)
         except KeyboardInterrupt:
             pass
         self.stdout.write(CommandText.PAYMENT_STOPPED.format(count=created))
