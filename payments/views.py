@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import re
 import time
 from datetime import UTC, datetime
@@ -72,6 +73,7 @@ from .serializers import (
     BuyerSelection,
     Callback,
     Order,
+    OutageChanges,
     PaymentView,
     SimulatedTransfer,
     TopUpOrder,
@@ -447,6 +449,29 @@ class TopUpMonitorAPIView(SPAAPIView):
         )
 
 
+class ServiceFaultsAPIView(SPAAPIView):
+    permission_classes = [HasTopUpAccess]
+
+    def get(self, request):
+        return Response({
+            "services": faults.SERVICES,
+            "modes": dict(FaultMode.choices),
+            "max_seconds": faults.MAX_SECONDS,
+            "server_time": timezone.now(),
+            "faults": [
+                {"service": rule.service, "mode": rule.mode,
+                 "duration_seconds": rule.duration_seconds, "available_at": rule.available_at}
+                for rule in faults.current(request.user.pk).values()
+            ],
+        })
+
+    def post(self, request):
+        form = OutageChanges(data=request.data)
+        form.is_valid(raise_exception=True)
+        faults.configure(request.user.pk, **form.validated_data)
+        return self.get(request)
+
+
 class PanelAPIView(SPAAPIView):
     def get(self, request):
         administrator = is_lab_admin(request.user)
@@ -640,7 +665,7 @@ class PaymentDiagnosticsAPIView(SPAAPIView):
         )
 
 
-def unavailable(service, operation=None):
+def unavailable(service, operation=None, rule=None):
     mode = FaultMode.AFTER if operation else FaultMode.BEFORE
     reason = faults.describe(service, mode)
     data = {
@@ -649,7 +674,8 @@ def unavailable(service, operation=None):
         "fault_mode": mode,
     }
     if operation:
-        faults.record(operation)
+        if rule is None:
+            faults.record(operation)
         data["operation_id"] = str(operation.pk)
         reason += ". " + Errors.FAULT_AFTER
         flow.record(
@@ -662,11 +688,47 @@ def unavailable(service, operation=None):
             reason=reason,
         )
     else:
-        reason += ". " + Errors.FAULT_BEFORE
-    return Response({**data, "detail": reason}, status=HTTPStatus.SERVICE_UNAVAILABLE)
+        reason += ". " + (Errors.FAULT_WAIT if rule else Errors.FAULT_BEFORE)
+    headers = {}
+    if rule:
+        data.update(available_at=rule.available_at, server_time=timezone.now())
+        headers["Retry-After"] = str(max(1, math.ceil((rule.available_at - timezone.now()).total_seconds())))
+    return Response({**data, "detail": reason}, status=HTTPStatus.SERVICE_UNAVAILABLE, headers=headers)
 
 
-def order_response(operation, created, serializer, started):
+def entry_faults(actor_id, order):
+    if order["fault_service"] in faults.ENTRY_SERVICES and order["fault_mode"] == FaultMode.BEFORE:
+        return {}, unavailable(order["fault_service"])
+    rules = faults.current(actor_id, [*faults.ENTRY_SERVICES, Node.REDIS])
+    blocked = [r for r in rules.values() if r.service in faults.ENTRY_SERVICES and r.available_at]
+    if blocked:
+        rule = max(blocked, key=lambda r: r.available_at)
+        return rules, unavailable(rule.service, rule=rule)
+    return rules, None
+
+
+def order_response(operation, created, serializer, started, rules):
+    if created:
+        if isinstance(operation, Payment) and (cache_rule := rules.get(Node.REDIS)):
+            if cache_rule.available_at:
+                faults.record(operation, cache_rule)
+            else:
+                try:
+                    cache.delete(f"lab:payments:total:{operation.buyer_id}")
+                except RedisError:
+                    log.warning("Redis cache invalidation failed", exc_info=True)
+                else:
+                    if faults.accepted(cache_rule):
+                        faults.record(operation, cache_rule, after=True)
+        lost = []
+        for service in reversed(faults.ENTRY_SERVICES):
+            rule = rules.get(service)
+            if faults.accepted(rule):
+                faults.record(operation, rule, after=True)
+                lost.append(rule)
+        if lost:
+            rule = max(lost, key=lambda r: r.available_at)
+            return unavailable(rule.service, operation, rule)
     if created and operation.fault_service in faults.ENTRY_SERVICES:
         return unavailable(operation.fault_service, operation)
     if created and operation.fault_service == Node.REDIS:
@@ -711,6 +773,9 @@ def conflict_response(error, order, started):
                 "fault_mode",
             )
         }
+        detail["provider_route"] = (
+            [order["provider"], *order["fallback_providers"]] if order.get("fallback_providers") else []
+        )
         flow.record(
             operation,
             Node.CLIENT,
@@ -728,7 +793,7 @@ def conflict_response(error, order, started):
             FlowOutcome.ERROR,
             idempotency=Idempotency.CONFLICT,
             changed_fields=", ".join(
-                k for k, v in detail.items() if getattr(operation, k) != v
+                k for k, v in detail.items() if (operation.requested_provider if k == "provider" else getattr(operation, k)) != v
             ),
         )
         flow.record(
@@ -797,11 +862,10 @@ class PaymentsAPIView(APIView):
         form = (AdminOrder if administrator else Order)(data=request.data)
         form.is_valid(raise_exception=True)
         order = dict(form.validated_data)
-        if (
-            order["fault_service"] in faults.ENTRY_SERVICES
-            and order["fault_mode"] == FaultMode.BEFORE
-        ):
-            return unavailable(order["fault_service"])
+        rules, blocked = entry_faults(request.user.pk, order)
+        if blocked:
+            return blocked
+        order["initiated_by_id"] = request.user.pk
         if not administrator:
             order["buyer"] = request.user.profile
         try:
@@ -821,7 +885,7 @@ class PaymentsAPIView(APIView):
             log_event(
                 log, logging.INFO, *Events.PAYMENT_REPLAYED, payment_id=str(payment.pk)
             )
-        return order_response(payment, created, PaymentView, started)
+        return order_response(payment, created, PaymentView, started, rules)
 
 
 @method_decorator(never_cache, name="dispatch")
@@ -876,11 +940,10 @@ class TopUpsAPIView(APIView):
         form = (AdminTopUpOrder if administrator else TopUpOrder)(data=request.data)
         form.is_valid(raise_exception=True)
         order = dict(form.validated_data)
-        if (
-            order["fault_service"] in faults.ENTRY_SERVICES
-            and order["fault_mode"] == FaultMode.BEFORE
-        ):
-            return unavailable(order["fault_service"])
+        rules, blocked = entry_faults(request.user.pk, order)
+        if blocked:
+            return blocked
+        order["initiated_by_id"] = request.user.pk
         if not administrator:
             order["buyer"] = request.user.profile
         try:
@@ -892,7 +955,7 @@ class TopUpsAPIView(APIView):
             return conflict_response(error, order, started)
         if not created:
             log_event(log, logging.INFO, *Events.TOPUP_REPLAYED, topup_id=str(topup.pk))
-        return order_response(topup, created, TopUpView, started)
+        return order_response(topup, created, TopUpView, started, rules)
 
 
 @method_decorator(never_cache, name="dispatch")

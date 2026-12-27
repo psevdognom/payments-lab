@@ -263,7 +263,8 @@ def _publish_one(publish):
             )
         )
     job.publish_after = timezone.now() + timedelta(seconds=20)
-    job.save(update_fields=["publish_after"])
+    job.waiting_for = None
+    job.save(update_fields=["publish_after", "waiting_for"])
     flow.record(
         operation,
         Node.RELAY,

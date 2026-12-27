@@ -84,6 +84,14 @@ class Result:
 
 def submit_request(operation, send, *args, **kwargs):
     """Lose the first outbound request or its reply at the transport boundary."""
+    rule = faults.current(operation.initiated_by_id, [operation.provider]).get(operation.provider)
+    if rule:
+        if rule.available_at:
+            raise requests.ConnectionError(faults.record(operation, rule))
+        response = send(*args, **kwargs)
+        if (response.ok or response.status_code == HTTPStatus.PAYMENT_REQUIRED) and faults.accepted(rule):
+            raise requests.ConnectionError(faults.record(operation, rule, after=True))
+        return response
     if operation.fault_service != Node.PSP:
         return send(*args, **kwargs)
     if isinstance(operation, Payment):

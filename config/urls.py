@@ -39,6 +39,7 @@ urlpatterns = [
     path("health/", views.health),
     path("api/session/", views.session_status, name="session_status"),
     path("api/profile/", views.ProfileAPIView.as_view(), name="profile_api"),
+    path("api/service-faults/", views.ServiceFaultsAPIView.as_view(), name="service_faults"),
     path("api/panel/", views.PanelAPIView.as_view(), name="panel_api"),
     path("api/statistics/", views.StatisticsAPIView.as_view(), name="statistics_api"),
     path(

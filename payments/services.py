@@ -8,7 +8,7 @@ from django.utils import timezone
 from infrastructure.messages import Events
 from infrastructure.observability import log_event
 
-from . import balances, flow, gateway
+from . import balances, faults, flow, gateway
 from .errors import Errors
 from .flow_codes import Action, FlowOutcome, Node
 from .messages import PaymentText
@@ -120,6 +120,8 @@ def create_payment(
     buyer,
     merchant,
     provider=Provider.MOCK,
+    fallback_providers=(),
+    initiated_by_id=None,
     fault_service="",
     fault_mode="",
     submitted_at=None
@@ -128,7 +130,7 @@ def create_payment(
         amount=amount,
         currency=currency,
         scenario=scenario,
-        provider=provider,
+        provider_route=[provider, *fallback_providers] if fallback_providers else [],
         fault_service=fault_service,
         fault_mode=fault_mode,
     )
@@ -136,12 +138,12 @@ def create_payment(
         buyer=buyer,
         merchant=merchant,
         key=key,
-        defaults={**values, "tracks_balance": True},
+        defaults={**values, "tracks_balance": True, "provider": provider, "initiated_by_id": initiated_by_id},
     )
-    if any(getattr(payment, field) != value for field, value in values.items()):
+    if payment.requested_provider != provider or any(getattr(payment, field) != value for field, value in values.items()):
         raise Conflict(Errors.KEY_CONFLICT, payment)
     flow.accepted(
-        payment, created, submitted_at=submitted_at, merchant_id=merchant.pk, **values
+        payment, created, submitted_at=submitted_at, merchant_id=merchant.pk, provider=provider, **values
     )
     if created:
         balances.reserve(payment)
@@ -195,6 +197,8 @@ def claim(job_id):
             generation=job.generation,
             job_kind=job.kind
         )
+        return None
+    if not faults.prepare_provider(job, payment):
         return None
     invalidate(payment)
     if job.kind == JobKind.CHARGE:

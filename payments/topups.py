@@ -8,7 +8,7 @@ from django.utils import timezone
 from infrastructure.messages import Events
 from infrastructure.observability import log_event
 
-from . import balances, crypto, flow
+from . import balances, crypto, faults, flow
 from .crypto_gateway import CryptoResult
 from .errors import Errors
 from .flow_codes import Action, FlowOutcome, Node
@@ -48,6 +48,8 @@ def create_topup(
     fault_service="",
     fault_mode="",
     provider=DEFAULT_TOPUP_PROVIDER,
+    fallback_providers=(),
+    initiated_by_id=None,
     crypto_asset=None,
     crypto_network=None,
     submitted_at=None
@@ -60,7 +62,7 @@ def create_topup(
         broker_fault=broker_fault,
         fault_service=fault_service,
         fault_mode=fault_mode,
-        provider=provider,
+        provider_route=[provider, *fallback_providers] if fallback_providers else [],
     )
     has_crypto_details = crypto_asset is not None or crypto_network is not None
     if has_crypto_details and (
@@ -75,9 +77,9 @@ def create_topup(
         created = False
     else:
         topup, created = TopUp.objects.get_or_create(
-            buyer=buyer, key=key, defaults=details
+            buyer=buyer, key=key, defaults={**details, "provider": provider, "initiated_by_id": initiated_by_id}
         )
-    if any(getattr(topup, field) != value for field, value in details.items()):
+    if topup.requested_provider != provider or any(getattr(topup, field) != value for field, value in details.items()):
         raise Conflict(Errors.KEY_CONFLICT, topup)
     if not created:
         invoice = getattr(topup, "crypto_invoice", None)
@@ -90,6 +92,7 @@ def create_topup(
         submitted_at=submitted_at,
         asset=crypto_asset,
         network=crypto_network,
+        provider=provider,
         **details
     )
     if created:
@@ -150,6 +153,16 @@ def _broker_stage_ready(job, topup):
     )
 
 
+@transaction.atomic
+def _prepare_provider(job):
+    # Match finish() lock order. Concurrent deliveries must see the same provider.
+    current = Job.objects.select_for_update().get(pk=job.pk)
+    if current.done or current.generation != job.generation:
+        return None
+    topup = TopUp.objects.select_for_update().get(pk=job.topup_id)
+    return topup if faults.prepare_provider(current, topup) else None
+
+
 def execute(job):
     if job.done or job.due > timezone.now():
         flow.record(
@@ -180,6 +193,10 @@ def execute(job):
             job_id=job.pk,
         )
         return
+    if topup.initiated_by_id:
+        topup = _prepare_provider(job)
+        if not topup:
+            return
     provider = get_topup_provider(
         topup.provider,
         legacy_crypto=topup.provider == Provider.CRYPTO
@@ -363,7 +380,8 @@ def finish(job_id, generation, result):
         job.due = job.publish_after = timezone.now() + timedelta(seconds=delay)
         job.generation += 1
         flow.scheduled(job, Node.WORKER)
-    job.save(update_fields=["done", "kind", "due", "publish_after", "generation"])
+    job.waiting_for = None
+    job.save(update_fields=["done", "kind", "due", "publish_after", "generation", "waiting_for"])
     if job.done:
         flow.record(
             topup,

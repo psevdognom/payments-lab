@@ -32,6 +32,7 @@ class FlowOutcome(StrEnum):
 
 class Action(StrEnum):
     SERVICE_FAULT = "service_fault"
+    PROVIDER_SWITCH = "provider_switch"
     REQUEST = "request"
     RESPONSE = "response"
     UNIQUE = "unique"

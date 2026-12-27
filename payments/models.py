@@ -55,7 +55,34 @@ class AccountBalance(models.Model):
         ]
 
 
+class ServiceOutage(models.Model):
+    # One switch per account and service. A null deadline arms the next acceptance.
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    service = models.CharField(max_length=16)
+    mode = models.CharField(max_length=8, choices=FaultMode.choices)
+    duration_seconds = models.PositiveIntegerField()
+    configured_at = models.DateTimeField(default=timezone.now)
+    available_at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["actor", "service"], name="outage_per_actor_service"),
+        ]
+
+
 class LabOperation(models.Model):
+    initiated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+"
+    )
+    # Keep the original ordered inputs for replays, even after a switch.
+    provider_route = models.JSONField(default=list, blank=True)
+    provider_locked = models.BooleanField(default=False)
+
+    @property
+    def requested_provider(self):
+        return self.provider_route[0] if self.provider_route else self.provider
+
+
     fault_service = models.CharField(max_length=16, blank=True, default="")
     fault_mode = models.CharField(
         max_length=8, choices=FaultMode.choices, blank=True, default=""
@@ -223,6 +250,9 @@ class WalletActivity(models.Model):
 
 
 class Job(models.Model):
+    waiting_for = models.ForeignKey(
+        ServiceOutage, null=True, on_delete=models.SET_NULL, related_name="jobs"
+    )
     fault_applied = models.BooleanField(default=False)
     payment = models.ForeignKey(Payment, null=True, on_delete=models.CASCADE)
     topup = models.OneToOneField(TopUp, null=True, on_delete=models.CASCADE)

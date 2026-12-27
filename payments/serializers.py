@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from . import crypto, faults
+from . import crypto, faults as simulation
 from .errors import Errors
 from .models import (
     BrokerFault,
@@ -23,15 +23,46 @@ from .provider_codes import (
 from .statuses import FaultMode
 
 
+class OutageRule(serializers.Serializer):
+    service = serializers.ChoiceField(choices=tuple(simulation.SERVICES))
+    mode = serializers.ChoiceField(choices=FaultMode.values)
+    duration_seconds = serializers.IntegerField(min_value=1, max_value=simulation.MAX_SECONDS)
+
+
+class OutageChanges(serializers.Serializer):
+    faults = OutageRule(many=True, required=False, default=list, max_length=len(simulation.SERVICES))
+    restore = serializers.ListField(
+        child=serializers.ChoiceField(choices=tuple(simulation.SERVICES)),
+        required=False, default=list, max_length=len(simulation.SERVICES)
+    )
+
+    def validate(self, attrs):
+        services = [rule["service"] for rule in attrs["faults"]] + attrs["restore"]
+        if not services:
+            raise serializers.ValidationError(Errors.NO_SERVICES)
+        if len(set(services)) != len(services):
+            raise serializers.ValidationError(Errors.DUPLICATE_SERVICES)
+        return attrs
+
+
 class LabOrder(serializers.Serializer):
+    fallback_providers = serializers.ListField(
+        child=serializers.ChoiceField(choices=tuple(PAYMENT_PROVIDER_LABELS)),
+        max_length=len(PAYMENT_PROVIDER_LABELS) - 1, default=list
+    )
     fault_service = serializers.ChoiceField(
-        choices=tuple(faults.TOPUP_SERVICES), allow_blank=True, default=""
+        choices=tuple(simulation.TOPUP_SERVICES), allow_blank=True, default=""
     )
     fault_mode = serializers.ChoiceField(
         choices=FaultMode.values, allow_blank=True, default=""
     )
 
     def validate(self, attrs):
+        reserve = attrs["fallback_providers"]
+        if attrs["provider"] == Provider.CRYPTO and reserve:
+            raise serializers.ValidationError(Errors.CRYPTO_RESERVE)
+        if attrs["provider"] in reserve or len(reserve) != len(set(reserve)):
+            raise serializers.ValidationError(Errors.INVALID_RESERVE)
         if bool(attrs["fault_service"]) != bool(attrs["fault_mode"]):
             raise serializers.ValidationError(Errors.FAULT_PAIR)
         if attrs["fault_service"] and (
@@ -47,7 +78,7 @@ class Order(LabOrder):
         choices=tuple(PAYMENT_PROVIDER_LABELS), default=Provider.MOCK
     )
     fault_service = serializers.ChoiceField(
-        choices=tuple(faults.PAYMENT_SERVICES), allow_blank=True, default=""
+        choices=tuple(simulation.PAYMENT_SERVICES), allow_blank=True, default=""
     )
     amount = serializers.IntegerField(min_value=1, max_value=10**12)
     currency = serializers.ChoiceField(choices=CURRENCIES)
@@ -107,6 +138,8 @@ class TopUpView(serializers.ModelSerializer):
             "fault_mode",
             "provider",
             "provider_name",
+            "requested_provider",
+            "provider_route",
             "provider_reference",
             "provider_status",
             "broker_fault",
@@ -176,6 +209,8 @@ class PaymentView(serializers.ModelSerializer):
             "state",
             "provider",
             "provider_name",
+            "requested_provider",
+            "provider_route",
             "charges",
             "checks",
             "created",
