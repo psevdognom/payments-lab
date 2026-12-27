@@ -26,14 +26,20 @@ from .statuses import FaultMode
 class OutageRule(serializers.Serializer):
     service = serializers.ChoiceField(choices=tuple(simulation.SERVICES))
     mode = serializers.ChoiceField(choices=FaultMode.values)
-    duration_seconds = serializers.IntegerField(min_value=1, max_value=simulation.MAX_SECONDS)
+    duration_seconds = serializers.IntegerField(
+        min_value=1, max_value=simulation.MAX_SECONDS
+    )
 
 
 class OutageChanges(serializers.Serializer):
-    faults = OutageRule(many=True, required=False, default=list, max_length=len(simulation.SERVICES))
+    faults = OutageRule(
+        many=True, required=False, default=list, max_length=len(simulation.SERVICES)
+    )
     restore = serializers.ListField(
         child=serializers.ChoiceField(choices=tuple(simulation.SERVICES)),
-        required=False, default=list, max_length=len(simulation.SERVICES)
+        required=False,
+        default=list,
+        max_length=len(simulation.SERVICES),
     )
 
     def validate(self, attrs):
@@ -48,7 +54,8 @@ class OutageChanges(serializers.Serializer):
 class LabOrder(serializers.Serializer):
     fallback_providers = serializers.ListField(
         child=serializers.ChoiceField(choices=tuple(PAYMENT_PROVIDER_LABELS)),
-        max_length=len(PAYMENT_PROVIDER_LABELS) - 1, default=list
+        max_length=len(PAYMENT_PROVIDER_LABELS) - 1,
+        default=list,
     )
     fault_service = serializers.ChoiceField(
         choices=tuple(simulation.TOPUP_SERVICES), allow_blank=True, default=""

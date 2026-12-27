@@ -66,7 +66,9 @@ class ServiceOutage(models.Model):
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(fields=["actor", "service"], name="outage_per_actor_service"),
+            models.UniqueConstraint(
+                fields=["actor", "service"], name="outage_per_actor_service"
+            ),
         ]
 
 
@@ -81,7 +83,6 @@ class LabOperation(models.Model):
     @property
     def requested_provider(self):
         return self.provider_route[0] if self.provider_route else self.provider
-
 
     fault_service = models.CharField(max_length=16, blank=True, default="")
     fault_mode = models.CharField(

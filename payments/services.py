@@ -138,12 +138,24 @@ def create_payment(
         buyer=buyer,
         merchant=merchant,
         key=key,
-        defaults={**values, "tracks_balance": True, "provider": provider, "initiated_by_id": initiated_by_id},
+        defaults={
+            **values,
+            "tracks_balance": True,
+            "provider": provider,
+            "initiated_by_id": initiated_by_id,
+        },
     )
-    if payment.requested_provider != provider or any(getattr(payment, field) != value for field, value in values.items()):
+    if payment.requested_provider != provider or any(
+        getattr(payment, field) != value for field, value in values.items()
+    ):
         raise Conflict(Errors.KEY_CONFLICT, payment)
     flow.accepted(
-        payment, created, submitted_at=submitted_at, merchant_id=merchant.pk, provider=provider, **values
+        payment,
+        created,
+        submitted_at=submitted_at,
+        merchant_id=merchant.pk,
+        provider=provider,
+        **values
     )
     if created:
         balances.reserve(payment)

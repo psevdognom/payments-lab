@@ -453,17 +453,23 @@ class ServiceFaultsAPIView(SPAAPIView):
     permission_classes = [HasTopUpAccess]
 
     def get(self, request):
-        return Response({
-            "services": faults.SERVICES,
-            "modes": dict(FaultMode.choices),
-            "max_seconds": faults.MAX_SECONDS,
-            "server_time": timezone.now(),
-            "faults": [
-                {"service": rule.service, "mode": rule.mode,
-                 "duration_seconds": rule.duration_seconds, "available_at": rule.available_at}
-                for rule in faults.current(request.user.pk).values()
-            ],
-        })
+        return Response(
+            {
+                "services": faults.SERVICES,
+                "modes": dict(FaultMode.choices),
+                "max_seconds": faults.MAX_SECONDS,
+                "server_time": timezone.now(),
+                "faults": [
+                    {
+                        "service": rule.service,
+                        "mode": rule.mode,
+                        "duration_seconds": rule.duration_seconds,
+                        "available_at": rule.available_at,
+                    }
+                    for rule in faults.current(request.user.pk).values()
+                ],
+            }
+        )
 
     def post(self, request):
         form = OutageChanges(data=request.data)
@@ -692,15 +698,28 @@ def unavailable(service, operation=None, rule=None):
     headers = {}
     if rule:
         data.update(available_at=rule.available_at, server_time=timezone.now())
-        headers["Retry-After"] = str(max(1, math.ceil((rule.available_at - timezone.now()).total_seconds())))
-    return Response({**data, "detail": reason}, status=HTTPStatus.SERVICE_UNAVAILABLE, headers=headers)
+        headers["Retry-After"] = str(
+            max(1, math.ceil((rule.available_at - timezone.now()).total_seconds()))
+        )
+    return Response(
+        {**data, "detail": reason},
+        status=HTTPStatus.SERVICE_UNAVAILABLE,
+        headers=headers,
+    )
 
 
 def entry_faults(actor_id, order):
-    if order["fault_service"] in faults.ENTRY_SERVICES and order["fault_mode"] == FaultMode.BEFORE:
+    if (
+        order["fault_service"] in faults.ENTRY_SERVICES
+        and order["fault_mode"] == FaultMode.BEFORE
+    ):
         return {}, unavailable(order["fault_service"])
     rules = faults.current(actor_id, [*faults.ENTRY_SERVICES, Node.REDIS])
-    blocked = [r for r in rules.values() if r.service in faults.ENTRY_SERVICES and r.available_at]
+    blocked = [
+        r
+        for r in rules.values()
+        if r.service in faults.ENTRY_SERVICES and r.available_at
+    ]
     if blocked:
         rule = max(blocked, key=lambda r: r.available_at)
         return rules, unavailable(rule.service, rule=rule)
@@ -774,7 +793,9 @@ def conflict_response(error, order, started):
             )
         }
         detail["provider_route"] = (
-            [order["provider"], *order["fallback_providers"]] if order.get("fallback_providers") else []
+            [order["provider"], *order["fallback_providers"]]
+            if order.get("fallback_providers")
+            else []
         )
         flow.record(
             operation,
@@ -793,7 +814,14 @@ def conflict_response(error, order, started):
             FlowOutcome.ERROR,
             idempotency=Idempotency.CONFLICT,
             changed_fields=", ".join(
-                k for k, v in detail.items() if (operation.requested_provider if k == "provider" else getattr(operation, k)) != v
+                k
+                for k, v in detail.items()
+                if (
+                    operation.requested_provider
+                    if k == "provider"
+                    else getattr(operation, k)
+                )
+                != v
             ),
         )
         flow.record(

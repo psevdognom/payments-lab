@@ -5,7 +5,9 @@ class CommandText:
     CREATE_ACCOUNT = "Создаёт аккаунт покупателя или мерчанта и выдаёт пароль для входа"
     FUND_ACCOUNT = "Пополняет тестовый баланс покупателя в копейках или центах"
     GENERATE_PAYMENTS = "Отправляет тестовый платёж через API каждые 2–3 секунды"
-    PAYMENT_COUNT = "Остановиться после указанного числа платежей. По умолчанию до Ctrl+C"
+    PAYMENT_COUNT = (
+        "Остановиться после указанного числа платежей. По умолчанию до Ctrl+C"
+    )
     PAYMENT_RUNNING = "Генератор платежей запущен. Для остановки нажмите Ctrl+C."
     PAYMENT_CREATED = "{buyer} → {merchant} · {amount:.2f} {currency} · {id}"
     PAYMENT_STOPPED = "Создано платежей: {count}"

@@ -77,9 +77,17 @@ def create_topup(
         created = False
     else:
         topup, created = TopUp.objects.get_or_create(
-            buyer=buyer, key=key, defaults={**details, "provider": provider, "initiated_by_id": initiated_by_id}
+            buyer=buyer,
+            key=key,
+            defaults={
+                **details,
+                "provider": provider,
+                "initiated_by_id": initiated_by_id,
+            },
         )
-    if topup.requested_provider != provider or any(getattr(topup, field) != value for field, value in details.items()):
+    if topup.requested_provider != provider or any(
+        getattr(topup, field) != value for field, value in details.items()
+    ):
         raise Conflict(Errors.KEY_CONFLICT, topup)
     if not created:
         invoice = getattr(topup, "crypto_invoice", None)
@@ -381,7 +389,16 @@ def finish(job_id, generation, result):
         job.generation += 1
         flow.scheduled(job, Node.WORKER)
     job.waiting_for = None
-    job.save(update_fields=["done", "kind", "due", "publish_after", "generation", "waiting_for"])
+    job.save(
+        update_fields=[
+            "done",
+            "kind",
+            "due",
+            "publish_after",
+            "generation",
+            "waiting_for",
+        ]
+    )
     if job.done:
         flow.record(
             topup,

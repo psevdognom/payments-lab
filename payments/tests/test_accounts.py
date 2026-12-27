@@ -34,7 +34,7 @@ class AccountAccess(PaymentFixtures):
             for query in (str(payment.pk), self.buyer.display_name):
                 response = api.get("/api/monitor/", {"q": query})
                 self.assertIn("no-store", response["Cache-Control"])
-                row, = response.json()["payments"]
+                (row,) = response.json()["payments"]
                 self.assertEqual(row["id"], str(payment.pk))
                 self.assertTrue(row["tracks_balance"])
                 self.assertEqual(row["state"], State.PENDING)

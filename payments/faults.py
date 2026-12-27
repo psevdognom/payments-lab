@@ -74,11 +74,13 @@ def configure(actor_id, faults, restore):
                 continue
             deadline = (
                 now + timedelta(seconds=rule["duration_seconds"])
-                if rule["mode"] == FaultMode.BEFORE else None
+                if rule["mode"] == FaultMode.BEFORE
+                else None
             )
             ServiceOutage.objects.update_or_create(
-                actor_id=actor_id, service=service,
-                defaults={**rule, "configured_at": now, "available_at": deadline}
+                actor_id=actor_id,
+                service=service,
+                defaults={**rule, "configured_at": now, "available_at": deadline},
             )
     if restore:
         # Wake the account's deferred jobs. A route may now have an available
@@ -138,12 +140,20 @@ def defer(job, operation, rule, *, after=False, **fields):
         waiting_for=rule, publish_after=rule.available_at
     ):
         if job.waiting_for_id != rule.pk or job.publish_after != rule.available_at:
-            record(operation, rule, after=after, publish_after=rule.available_at.isoformat(), **fields)
-        # Restore may have raced the update while the job lock was being acquired.
-        if not ServiceOutage.objects.filter(pk=rule.pk, available_at=rule.available_at).exists():
-            Job.objects.filter(pk=job.pk, waiting_for=rule, generation=job.generation).update(
-                waiting_for=None, publish_after=timezone.now()
+            record(
+                operation,
+                rule,
+                after=after,
+                publish_after=rule.available_at.isoformat(),
+                **fields,
             )
+        # Restore may have raced the update while the job lock was being acquired.
+        if not ServiceOutage.objects.filter(
+            pk=rule.pk, available_at=rule.available_at
+        ).exists():
+            Job.objects.filter(
+                pk=job.pk, waiting_for=rule, generation=job.generation
+            ).update(waiting_for=None, publish_after=timezone.now())
     return True
 
 
@@ -184,8 +194,12 @@ def prepare_provider(job, operation):
             for rule in blocked:
                 record(operation, rule)
             flow.record(
-                operation, Node.WORKER, Node.PSP, Action.PROVIDER_SWITCH,
-                previous_provider=previous, provider=code,
+                operation,
+                Node.WORKER,
+                Node.PSP,
+                Action.PROVIDER_SWITCH,
+                previous_provider=previous,
+                provider=code,
                 reason=f"{SERVICES[previous]} → {SERVICES[code]} · запрос ещё не отправлен",
             )
     return True
@@ -208,13 +222,20 @@ def interrupt(job, service, mode, **fields):
             return defer(job, operation, rule, after=True, **fields)
 
     # Backwards compatibility for orders submitted with fault_service/fault_mode.
-    if job.fault_applied or operation.fault_service != service or operation.fault_mode != mode:
+    if (
+        job.fault_applied
+        or operation.fault_service != service
+        or operation.fault_mode != mode
+    ):
         return False
     audit = service in (Node.MONGO, Node.AUDIT)
     if audit != (job.kind == JobKind.AUDIT):
         return False
     if audit:
-        if job.entry_id != operation.entries.order_by("pk").values_list("pk", flat=True).first():
+        if (
+            job.entry_id
+            != operation.entries.order_by("pk").values_list("pk", flat=True).first()
+        ):
             return False
     elif job.kind not in (JobKind.CHARGE, JobKind.SUBMIT) or job.generation:
         return False
@@ -223,5 +244,10 @@ def interrupt(job, service, mode, **fields):
         pk=job.pk, done=False, generation=job.generation, fault_applied=False
     ).update(fault_applied=True, publish_after=retry):
         return False
-    record(operation, delay_seconds=RETRY_SECONDS, publish_after=retry.isoformat(), **fields)
+    record(
+        operation,
+        delay_seconds=RETRY_SECONDS,
+        publish_after=retry.isoformat(),
+        **fields,
+    )
     return True
