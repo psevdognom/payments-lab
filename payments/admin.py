@@ -1,9 +1,12 @@
 from django.contrib import admin
+from django.core.exceptions import PermissionDenied
+from django.http import HttpResponseNotAllowed
+from django.shortcuts import redirect
 from django.urls import reverse
 from django.utils.html import format_html
 
 from .messages import Labels
-from .models import Entry, Job, Payment, Profile, Receipt
+from .models import Entry, Job, MerchantAccount, Payment, Profile, Receipt, Role
 from .permissions import is_lab_admin
 
 
@@ -32,12 +35,62 @@ class PaymentDataAdmin(admin.ModelAdmin):
         )
 
 
+def merchant_settings_link(merchant, account_id=None):
+    if merchant.role != Role.MERCHANT or not merchant.user.is_active:
+        return "—"
+    query = {"merchant_id": merchant.pk}
+    if account_id:
+        query["account_id"] = account_id
+    return format_html(
+        '<a href="{}">{}</a>',
+        reverse("merchant_accounts_page", query=query),
+        Labels.CONFIGURE_ACCOUNTS,
+    )
+
+
 @admin.register(Profile)
 class ProfileAdmin(PaymentDataAdmin):
-    list_display = ("display_name", "role", "user")
+    list_display = ("display_name", "role", "user", "accounts_link")
     list_filter = ("role",)
     list_select_related = ("user",)
     search_fields = ("display_name", "user__username")
+    readonly_fields = ("accounts_link",)
+
+    @admin.display(description=Labels.MERCHANT_ACCOUNTS)
+    def accounts_link(self, profile):
+        return merchant_settings_link(profile)
+
+
+@admin.register(MerchantAccount)
+class MerchantAccountAdmin(PaymentDataAdmin):
+    list_display = (
+        "label",
+        "merchant",
+        "provider",
+        "currency",
+        "active",
+        "receipt_mode",
+        "settings_link",
+    )
+    list_filter = ("provider", "currency", "active")
+    list_select_related = ("merchant__user",)
+    search_fields = ("label", "merchant__display_name", "merchant__user__username")
+    readonly_fields = ("settings_link",)
+
+    @admin.display(description=Labels.MERCHANT_ACCOUNTS)
+    def settings_link(self, account):
+        return merchant_settings_link(account.merchant, account.pk)
+
+    def has_add_permission(self, request):
+        return is_lab_admin(request.user)
+
+    def add_view(self, request, form_url="", extra_context=None):
+        # All edits use the same provider-specific form and its validated API.
+        if not self.has_add_permission(request):
+            raise PermissionDenied
+        if request.method != "GET":
+            return HttpResponseNotAllowed(["GET"])
+        return redirect(reverse("merchant_accounts_page", query={"new": 1}))
 
 
 @admin.register(Payment)

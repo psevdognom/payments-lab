@@ -42,11 +42,11 @@ export function url(path, params) {
   return query.size ? path + '?' + query : path
 }
 
-export async function request(path, { body, key, signal, keepalive } = {}) {
+export async function request(path, { body, key, signal, keepalive, method = 'POST' } = {}) {
   const headers = { Accept: 'application/json' }
   const options = { headers, signal, keepalive, credentials: 'same-origin' }
   if (body !== undefined) {
-    options.method = 'POST'
+    options.method = method
     options.body = JSON.stringify(body)
     headers['Content-Type'] = 'application/json'
     headers['X-CSRFToken'] = csrfToken()

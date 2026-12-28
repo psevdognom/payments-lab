@@ -46,6 +46,20 @@ class TopUpState(TextChoices):
     EXPIRED = Outcome.EXPIRED, "Срок истёк"
 
 
+class ReceiptMode(TextChoices):
+    NORMAL = "normal", "Поступление подтверждено"
+    PENDING = "pending", "Ожидает подтверждения"
+    MISSING = "missing", "Поступление не найдено"
+    WRONG_AMOUNT = "wrong_amount", "Другая сумма"
+    WRONG_CURRENCY = "wrong_currency", "Другая валюта"
+    WRONG_ACCOUNT = "wrong_account", "Другой получатель"
+    WRONG_PAYMENT = "wrong_payment", "Другая операция"
+    UNAUTHORIZED = "unauthorized", "Ошибка авторизации · 401"
+    LIMITED = "limited", "Лимит запросов · 429"
+    UNAVAILABLE = "unavailable", "Сервис недоступен · 503"
+    TIMEOUT = "timeout", "Таймаут сверки"
+
+
 class FaultMode(TextChoices):
     BEFORE = "before", "Недоступен"
     AFTER = "after", "Недоступен после принятия запроса"

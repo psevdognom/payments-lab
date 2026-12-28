@@ -19,6 +19,17 @@ from payments.tasks import audit_client
 
 def early_webhook_complete(payment_id, view):
     events = FlowEvent.objects.filter(payment_id=payment_id)
+    if view.get("merchant_account_id"):
+        if not events.filter(action=Action.DUPLICATE).exists():
+            return False
+        if (
+            not view["checks"]
+            or not view["provider_status"]
+            or events.filter(action=Action.SETTLED).count() != 1
+            or sum("buyer_balance_after" in entry for entry in view["history"]) != 1
+        ):
+            raise CommandError(CommandErrors.EARLY_WEBHOOK)
+        return True
     if not events.filter(action=Action.STALE).exists():
         return False
     actions = [Action.SETTLED, Action.DUPLICATE, Action.PSP_RESULT]

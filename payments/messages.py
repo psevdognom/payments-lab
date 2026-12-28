@@ -16,6 +16,8 @@ class Labels:
     DISPLAY_NAME = "Отображаемое имя"
     ACCOUNT = "Аккаунт"
     ALL_ACCOUNTS = "Все аккаунты"
+    MERCHANT_ACCOUNTS = "Платёжные аккаунты"
+    CONFIGURE_ACCOUNTS = "Настроить"
     PROFILE = "{role} · {name} ({username})"
 
 
@@ -50,6 +52,7 @@ class TopUpText:
 
 
 class ProviderText:
+    AWAITING_RECEIPT = "{provider} · списание принято, ожидаем сверку поступления"
     CHARGE_MISSING = "PSP не нашёл списание"
     PSP_STATUS = "PSP {code}"
     PSP_HTTP = "PSP HTTP {code}"

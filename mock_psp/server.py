@@ -31,7 +31,9 @@ from payments.errors import ErrorCode, MockErrors
 from payments.flow_codes import Action, FlowOutcome, Operation
 from payments.provider_codes import (
     DEFAULT_TOPUP_PROVIDER,
-    PAYMENT_PROVIDER_LABELS,
+    MERCHANT_PROVIDER_LABELS,
+    PAYPAL_TOKEN,
+    SKRILL_QUERY,
     SKRILL_CHECKOUT,
     TOPUP_PROVIDER_LABELS,
     WISE_QUOTES,
@@ -41,9 +43,12 @@ from payments.provider_codes import (
 )
 from payments.statuses import CURRENCIES, DOUBLE_DELIVERY, TOPUP_SCENARIOS, Scenario
 
-from . import crypto_invoices, flow, providers
+from . import crypto_invoices, flow, incoming, providers
 
 LEDGER = os.getenv("LEDGER_PATH", "ledger.sqlite3")
+MERCHANT_API_SECRET = os.getenv(
+    "MERCHANT_API_SECRET", "change-this-local-merchant-secret"
+)
 SECRET = os.getenv("WEBHOOK_SECRET", "change-this-local-lab-secret")
 CALLBACK = os.getenv("CALLBACK_URL", "http://localhost:8000/api/webhooks/psp/")
 log = logging.getLogger("mock_psp")
@@ -84,6 +89,7 @@ def initialize():
             connection.execute(
                 f"ALTER TABLE topups ADD COLUMN provider TEXT NOT NULL DEFAULT '{DEFAULT_TOPUP_PROVIDER}'"
             )
+        incoming.initialize(connection)
         providers.initialize(connection)
         crypto_invoices.initialize(connection)
         flow.initialize(connection)
@@ -93,7 +99,7 @@ def charge(payment_id, data):
     with closing(connect()) as connection, connection:
         connection.execute("BEGIN IMMEDIATE")
         provider = data.get("provider", Provider.MOCK)
-        if provider not in PAYMENT_PROVIDER_LABELS:
+        if provider not in MERCHANT_PROVIDER_LABELS:
             raise ValueError(MockErrors.UNKNOWN_PROVIDER)
         details = (data["amount"], data["currency"], data["scenario"], provider)
         connection.execute(
@@ -109,6 +115,9 @@ def charge(payment_id, data):
             row["scenario"],
             row["provider"],
         ):
+            return HTTPStatus.CONFLICT, {"error": MockErrors.KEY_CONFLICT}, False
+        destination = incoming.destination(connection, row, data)
+        if destination is None:
             return HTTPStatus.CONFLICT, {"error": MockErrors.KEY_CONFLICT}, False
         connection.execute(
             "UPDATE charges SET posts=posts+1 WHERE payment_id=?", (payment_id,)
@@ -143,6 +152,7 @@ def charge(payment_id, data):
                 "SELECT * FROM charges WHERE payment_id=?", (payment_id,)
             ).fetchone()
         )
+        result.update(destination)
         code = (
             HTTPStatus.PAYMENT_REQUIRED
             if result["state"] == LedgerState.DECLINED
@@ -159,7 +169,10 @@ def charge(payment_id, data):
 def lookup(payment_id):
     with closing(connect()) as connection:
         row = connection.execute(
-            "SELECT * FROM charges WHERE payment_id=? AND state!=?",
+            """SELECT charges.*, incoming.account_id AS merchant_account_id,
+                      incoming.reference AS provider_reference
+               FROM charges LEFT JOIN incoming USING(payment_id)
+               WHERE payment_id=? AND state!=?""",
             (payment_id, LedgerState.ABSENT),
         ).fetchone()
         return (
@@ -239,6 +252,11 @@ def send_next():
             field: payment[field]
             for field in ("payment_id", "amount", "currency", "state")
         }
+        if payment["merchant_account_id"]:
+            payload.update(
+                merchant_account_id=payment["merchant_account_id"],
+                provider=payment["provider"],
+            )
         payload["event_id"] = event["event_id"]
         body = json.dumps(payload, separators=(",", ":")).encode()
         stamp = str(int(time.time()))
@@ -434,6 +452,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.reply(HTTPStatus.OK, data)
             return
+        if destination := incoming.resolve(self.path):
+            self.incoming_request(*destination)
+            return
         if self.path.startswith(("/paypal/", "/wise/", "/skrill/")):
             self.provider_request()
             return
@@ -456,10 +477,14 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             self.reply(HTTPStatus.NOT_FOUND, {"error": MockErrors.UNKNOWN_RESOURCE})
 
-    def ledger_event(self, operation, identifier, code, payload, slow=False):
+    def ledger_event(
+        self, operation, identifier, code, payload, slow=False, *, read=False
+    ):
         if self.headers.get("X-Lab-Diagnostics") == "1":
             return
-        action = Action.LEDGER_READ if self.command == "GET" else Action.LEDGER_WRITE
+        action = (
+            Action.LEDGER_READ if read or self.command == "GET" else Action.LEDGER_WRITE
+        )
         outcome = (
             FlowOutcome.ERROR if code >= HTTPStatus.BAD_REQUEST else FlowOutcome.OK
         )
@@ -483,7 +508,61 @@ class Handler(BaseHTTPRequestHandler):
                 delay_seconds=3,
             )
 
+    def incoming_request(self, provider, ref=None):
+        try:
+            form = {}
+            if provider == Provider.SKRILL:
+                form = self.request_data(form=True)
+                ref = form["mb_trn_id"]
+            with closing(connect()) as db, db:
+                code, body, observation, slow = incoming.lookup(
+                    db, provider, ref, self.headers, form, MERCHANT_API_SECRET
+                )
+        except (ValueError, KeyError, TypeError):
+            self.reply(HTTPStatus.BAD_REQUEST, {"error": ErrorCode.INVALID_REQUEST})
+            return
+        except sqlite3.Error:
+            self.reply(HTTPStatus.SERVICE_UNAVAILABLE, {"error": ErrorCode.UNAVAILABLE})
+            return
+        if observation:
+            self.ledger_event(
+                Operation.PAYMENTS,
+                observation["payment_id"],
+                code,
+                observation,
+                slow,
+                read=True,
+            )
+        if slow:
+            time.sleep(3)
+        self.reply(
+            code,
+            body,
+            provider=provider,
+            route=incoming.ROUTES.get(provider, SKRILL_QUERY),
+        )
+
     def do_POST(self):
+        if self.path == PAYPAL_TOKEN:
+            try:
+                form = self.request_data(form=True)
+                with closing(connect()) as db, db:
+                    code, body = incoming.paypal_token(
+                        db, self.headers, form, MERCHANT_API_SECRET
+                    )
+            except (ValueError, TypeError):
+                code, body = HTTPStatus.BAD_REQUEST, {
+                    "error": ErrorCode.INVALID_REQUEST
+                }
+            except sqlite3.Error:
+                code, body = HTTPStatus.SERVICE_UNAVAILABLE, {
+                    "error": ErrorCode.UNAVAILABLE
+                }
+            self.reply(code, body, provider=Provider.PAYPAL, route=PAYPAL_TOKEN)
+            return
+        if self.path == SKRILL_QUERY:
+            self.incoming_request(Provider.SKRILL)
+            return
         if self.path.startswith(("/paypal/", "/wise/", "/skrill/")):
             self.provider_request()
             return
@@ -496,8 +575,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             payment_id = self.identifier("/charges/")
             data = self.operation_data(Scenario.values)
+            if not incoming.authorized(data, self.headers, MERCHANT_API_SECRET):
+                self.reply(HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"})
+                return
             code, payload, slow = charge(payment_id, data)
-        except (KeyError, ValueError, TypeError):
+        except (KeyError, ValueError, TypeError, AttributeError):
             self.reply(HTTPStatus.BAD_REQUEST, {"error": MockErrors.INVALID_CHARGE})
             return
         self.ledger_event(Operation.PAYMENTS, payment_id, code, payload, slow)

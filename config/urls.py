@@ -30,6 +30,11 @@ urlpatterns = [
     path("login/", views.SPALoginView.as_view(), name="login"),
     path("logout/", views.SPALogoutView.as_view(), name="logout"),
     path("profile/", views.profile, name="profile"),
+    path(
+        "merchant-accounts/",
+        views.merchant_accounts_page,
+        name="merchant_accounts_page",
+    ),
     path("statistics/", views.statistics, name="statistics"),
     path(
         "payments/<uuid:payment_id>/diagnostics/",
@@ -43,6 +48,21 @@ urlpatterns = [
         "api/service-faults/",
         views.ServiceFaultsAPIView.as_view(),
         name="service_faults",
+    ),
+    path(
+        "api/merchant-accounts/",
+        views.MerchantAccountsAPIView.as_view(),
+        name="merchant_accounts",
+    ),
+    path(
+        "api/merchant-accounts/merchants/",
+        views.MerchantOptionsAPIView.as_view(),
+        name="merchant_options",
+    ),
+    path(
+        "api/merchant-accounts/<uuid:account_id>/",
+        views.MerchantAccountDetailAPIView.as_view(),
+        name="merchant_account",
     ),
     path("api/panel/", views.PanelAPIView.as_view(), name="panel_api"),
     path("api/statistics/", views.StatisticsAPIView.as_view(), name="statistics_api"),

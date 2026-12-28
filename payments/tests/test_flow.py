@@ -563,6 +563,52 @@ class ConcurrentPayments(TransactionTestCase):
         self.assertEqual(Payment.objects.count(), 1)
         self.assertEqual(Job.objects.filter(kind=JobKind.CHARGE).count(), 1)
 
+    def test_first_payment_and_recipient_correction_cannot_both_win(self):
+        destination = self.merchant.provider_accounts.create(
+            provider="mock",
+            label="Shop",
+            currency="RUB",
+            external_id="original",
+            details={"account_id": "original"},
+        )
+        admin = APIClient()
+        admin.force_login(get_user_model().objects.create_superuser(username="admin"))
+        buyer = APIClient()
+        buyer.force_login(self.buyer.user)
+        target = {"merchant_id": self.merchant.pk}
+
+        def correct():
+            return admin.patch(
+                f"/api/merchant-accounts/{destination.pk}/",
+                target | {"currency": "EUR", "details": {"account_id": "corrected"}},
+                format="json",
+            )
+
+        def pay():
+            return buyer.post(
+                "/api/payments/",
+                target
+                | {
+                    "amount": 12500,
+                    "currency": "RUB",
+                    "merchant_account_id": str(destination.pk),
+                },
+                format="json",
+                HTTP_IDEMPOTENCY_KEY="first-use",
+            )
+
+        payment, change = self.race(pay, correct)
+        destination.refresh_from_db()
+        if payment.status_code == 201:
+            self.assertEqual(change.status_code, 400)
+            self.assertEqual(destination.details["account_id"], "original")
+            self.assertEqual(amounts(self.buyer), (0, 12500))
+        else:
+            self.assertEqual((payment.status_code, change.status_code), (400, 200))
+            self.assertFalse(Payment.objects.exists())
+            self.assertEqual(destination.details["account_id"], "corrected")
+            self.assertEqual(amounts(self.buyer), (12500, 0))
+
     def test_two_payments_cannot_reserve_the_same_funds(self):
         other_merchant = account("other-merchant", Role.MERCHANT)
 

@@ -7,6 +7,8 @@ import { integer, money, shortId, time } from '../format'
 import { common } from '../messages/common'
 import { errors } from '../messages/errors'
 import { panelText, scenarioHelp } from '../messages/panel'
+import { accountOptions, paymentDestination } from '../merchantAccounts'
+import { merchantText } from '../messages/merchantAccounts'
 import { usePolling } from '../usePolling'
 import { useFlow } from '../useFlow'
 import ServiceFault from '../components/ServiceFault.vue'
@@ -32,6 +34,12 @@ const amount = ref(12500)
 const currency = ref('')
 const fault = ref({})
 const provider = ref(Provider.MOCK)
+const merchantAccount = ref('')
+const shop = computed(() => panel.value?.merchants.find(item => item.id === merchant.value))
+const accounts = computed(() => accountOptions(shop.value, provider.value, currency.value))
+const providers = computed(() => Object.fromEntries(
+  Object.entries(panel.value?.providers || {}).filter(([code]) => code !== Provider.CRYPTO || shop.value?.accounts?.[code]?.length),
+))
 const scenario = ref(Scenario.TIMEOUT)
 const key = ref(crypto.randomUUID())
 let usedKey
@@ -65,7 +73,18 @@ async function loadPanel() {
     if (active.signal.aborted) return
     panel.value = data
     if (!currency.value) currency.value = data.currencies[0]
-    if (!merchant.value) merchant.value = data.merchants[0]?.id || ''
+    if (!merchant.value && administrator.value && route.query.merchant_account_id) {
+      const target = paymentDestination(data.merchants, route.query)
+      if (target) {
+        merchant.value = target.merchant.id
+        provider.value = target.provider
+        merchantAccount.value = target.account.id
+        if (target.account.currency) currency.value = target.account.currency
+        scenario.value = Scenario.SUCCESS
+      } else {
+        panelError.value = merchantText.missingAccount
+      }
+    } else if (!merchant.value) merchant.value = data.merchants[0]?.id || ''
     if (administrator.value) {
       const { data: payments } = await request(url('/api/payments/', params), { signal: active.signal })
       if (!active.signal.aborted) rows.value = payments
@@ -114,7 +133,13 @@ function newKey() {
   result.value = ''
 }
 
-watch([provider, fault], () => {
+watch(providers, names => {
+  if (!names[provider.value]) provider.value = Provider.MOCK
+})
+watch(accounts, options => {
+  if (!options?.some(item => item.id === merchantAccount.value)) merchantAccount.value = options?.[0]?.id || ''
+})
+watch([merchant, merchantAccount, provider, fault], () => {
   if (key.value === usedKey) newKey()
 })
 
@@ -135,6 +160,7 @@ async function submitPayment() {
     amount: amount.value, currency: currency.value, merchant_id: merchant.value, provider: provider.value,
     scenario: fault.value.fault_service ? Scenario.SUCCESS : scenario.value, ...fault.value,
   }
+  if (merchantAccount.value) body.merchant_account_id = merchantAccount.value
   if (administrator.value) body.buyer_id = buyer.value
   try {
     const { data, status } = await traceSubmission(body, () =>
@@ -191,14 +217,25 @@ async function reconcile() {
           <select id="merchant" v-model="merchant" required :disabled="submitting">
             <option v-for="item in panel.merchants" :key="item.id" :value="item.id">{{ item.display_name }}</option>
           </select>
+          <p v-if="administrator && merchant" class="form-help">
+            <RouterLink :to="{ name: 'merchantAccounts', query: { merchant_id: merchant } }">{{ merchantText.manage }}</RouterLink>
+          </p>
           <div class="pair">
             <div><label for="amount">{{ panelText.minorAmount }}</label><input id="amount" v-model.number="amount" type="number" min="1" max="1000000000000" required :disabled="submitting"></div>
             <div><label for="currency">{{ common.currency }}</label><select id="currency" v-model="currency" :disabled="submitting"><option v-for="item in panel.currencies" :key="item">{{ item }}</option></select></div>
           </div>
           <label for="payment-provider">{{ common.provider }}</label>
           <select id="payment-provider" v-model="provider" :disabled="submitting">
-            <option v-for="(name, code) in panel.providers" :key="code" :value="code">{{ name }}</option>
+            <option v-for="(name, code) in providers" :key="code" :value="code">{{ name }}</option>
           </select>
+          <template v-if="accounts?.length">
+            <label for="merchant-account">{{ merchantText.recipient }}</label>
+            <select id="merchant-account" v-model="merchantAccount" :disabled="submitting" required>
+              <option v-for="item in accounts" :key="item.id" :value="item.id">{{ item.label }} · {{ shortId(item.id) }}</option>
+            </select>
+            <p class="muted form-help">{{ merchantText.verification }}</p>
+          </template>
+          <p v-else-if="accounts" class="errorlist" role="status">{{ merchantText.unavailable }}</p>
           <ServiceFault v-model="fault" :options="panel" :provider="panel.providers[provider]" :disabled="submitting" />
           <div v-if="!fault.fault_service">
             <label for="scenario">{{ panelText.scenario }}</label>
@@ -213,7 +250,7 @@ async function reconcile() {
             <button type="button" :disabled="submitting" @click="newKey">{{ panelText.change }}</button>
           </div>
           <p id="key-help" class="muted form-help">{{ panelText.keyHelp }}</p>
-          <button class="primary" :disabled="submitting">{{ panelText.submit }}</button>
+          <button class="primary" :disabled="submitting || accounts?.length === 0">{{ panelText.submit }}</button>
           <p class="form-help" role="status">{{ result }}</p>
         </form>
         <p v-else>{{ panel.merchants.length ? panelText.noBuyers : panelText.noMerchants }}</p>
@@ -238,6 +275,7 @@ async function reconcile() {
               </tbody>
             </table>
           </div>
+          <p v-if="!panel.can_create"><RouterLink :to="{ name: 'profile' }">{{ merchantText.link }}</RouterLink></p>
           <p v-if="isBuyer"><RouterLink :to="{ name: 'topups' }">{{ panelText.fund }}</RouterLink></p>
         </section>
 
@@ -249,6 +287,12 @@ async function reconcile() {
             <button type="button" class="flow-open" @click="openFlow(detail.id)">{{ common.paymentFlow }}</button>
             <p>{{ counterparty(detail) }} · {{ panel.states[detail.state] }} · {{ panelText.counts(detail.charges, detail.checks) }}</p>
             <p class="muted">{{ faultLabel(detail, panel) || (detail.provider_name + ' · ' + panel.scenarios[detail.scenario]) }}</p>
+            <div v-if="detail.merchant_account_id">
+              <strong>{{ merchantText.recipient }}</strong> · {{ detail.merchant_account_label }} · {{ shortId(detail.merchant_account_id) }}
+              <div v-if="detail.provider_reference" class="code" style="overflow-wrap:anywhere">
+                {{ detail.provider_reference }} {{ detail.provider_status }}
+              </div>
+            </div>
             <ol>
               <li v-for="(entry, index) in detail.history" :key="index">
                 {{ time(entry.created) }} · {{ entry.reason }}

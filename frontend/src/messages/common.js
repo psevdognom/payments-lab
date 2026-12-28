@@ -4,6 +4,7 @@ export const titles = {
   monitor: 'Мониторинг',
   topupMonitor: 'Мониторинг пополнений',
   profile: 'Профиль',
+  merchantAccounts: 'Аккаунты мерчантов',
   statistics: 'Статистика',
   topups: 'Пополнения',
   topupLab: 'Тестирование пополнений',

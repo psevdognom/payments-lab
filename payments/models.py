@@ -9,7 +9,7 @@ from . import crypto
 from .messages import TopUpText
 from .provider_codes import (
     DEFAULT_TOPUP_PROVIDER,
-    PAYMENT_PROVIDER_LABELS,
+    MERCHANT_PROVIDER_LABELS,
     TOPUP_PROVIDER_LABELS,
     Provider,
 )
@@ -19,6 +19,7 @@ from .statuses import (
     BrokerFault,
     FaultMode,
     JobKind,
+    ReceiptMode,
     Role,
     Scenario,
     State,
@@ -37,6 +38,41 @@ class Profile(models.Model):
 
     def __str__(self):
         return self.display_name
+
+
+class MerchantAccount(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    merchant = models.ForeignKey(
+        Profile,
+        on_delete=models.PROTECT,
+        related_name="provider_accounts",
+        limit_choices_to={"role": Role.MERCHANT},
+    )
+    provider = models.CharField(max_length=8, choices=MERCHANT_PROVIDER_LABELS)
+    label = models.CharField(max_length=64)
+    currency = models.CharField(
+        max_length=3, choices=[(c, c) for c in CURRENCIES], blank=True
+    )
+    details = models.JSONField()
+    external_id = models.CharField(max_length=160, editable=False)
+    active = models.BooleanField(default=True)
+    receipt_mode = models.CharField(
+        max_length=16, choices=ReceiptMode.choices, default=ReceiptMode.NORMAL
+    )
+    pending_checks = models.PositiveSmallIntegerField(default=0)
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("created", "pk")
+        constraints = [
+            models.UniqueConstraint(
+                fields=["merchant", "provider", "external_id"],
+                name="merchant_provider_external_id",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.get_provider_display()} · {self.label}"
 
 
 class AccountBalance(models.Model):
@@ -95,8 +131,15 @@ class LabOperation(models.Model):
 
 class Payment(LabOperation):
     provider = models.CharField(
-        max_length=8, choices=PAYMENT_PROVIDER_LABELS, default=Provider.MOCK
+        max_length=8, choices=MERCHANT_PROVIDER_LABELS, default=Provider.MOCK
     )
+    merchant_account = models.ForeignKey(
+        MerchantAccount, null=True, on_delete=models.PROTECT, related_name="payments"
+    )
+    requested_account_id = models.UUIDField(null=True, editable=False)
+    account_route = models.JSONField(default=dict, blank=True, editable=False)
+    provider_reference = models.CharField(max_length=64, blank=True)
+    provider_status = models.CharField(max_length=32, blank=True)
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     key = models.CharField(max_length=96)

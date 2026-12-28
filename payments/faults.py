@@ -9,7 +9,7 @@ from django.utils import timezone
 
 from . import flow
 from .flow_codes import Action, FlowOutcome, Node
-from .models import Job, ServiceOutage
+from .models import Job, Payment, ServiceOutage
 from .provider_codes import TOPUP_PROVIDER_LABELS
 from .statuses import FaultMode, JobKind
 
@@ -189,7 +189,11 @@ def prepare_provider(job, operation):
         # can never make a second provider eligible for this operation.
         operation.provider = code
         operation.provider_locked = True
-        operation.save(update_fields=["provider", "provider_locked"])
+        fields = ["provider", "provider_locked"]
+        if isinstance(operation, Payment) and previous != code:
+            operation.merchant_account_id = operation.account_route.get(code)
+            fields.append("merchant_account")
+        operation.save(update_fields=fields)
         if previous != code:
             for rule in blocked:
                 record(operation, rule)

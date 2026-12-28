@@ -80,6 +80,9 @@ CELERY_WORKER_HIJACK_ROOT_LOGGER = False
 CELERY_WORKER_REDIRECT_STDOUTS = False
 LAB_SERVER_URL = os.getenv("LAB_SERVER_URL", "http://127.0.0.1:8000")
 PSP_URL = os.getenv("PSP_URL", "http://localhost:9000")
+MERCHANT_API_SECRET = os.getenv(
+    "MERCHANT_API_SECRET", "change-this-local-merchant-secret"
+)
 WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "change-this-local-lab-secret")
 MONGO_URL = os.getenv("MONGO_URL", "mongodb://localhost:27017")
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")

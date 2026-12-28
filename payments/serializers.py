@@ -2,10 +2,12 @@ from rest_framework import serializers
 
 from . import crypto, faults as simulation
 from .errors import Errors
+from .merchant_providers import FACTORIES
 from .models import (
     BrokerFault,
     CURRENCIES,
     TOPUP_SCENARIOS,
+    MerchantAccount,
     Payment,
     Profile,
     Role,
@@ -16,6 +18,7 @@ from .models import (
 )
 from .provider_codes import (
     DEFAULT_TOPUP_PROVIDER,
+    MERCHANT_PROVIDER_LABELS,
     PAYMENT_PROVIDER_LABELS,
     TOPUP_PROVIDER_LABELS,
     Provider,
@@ -80,9 +83,69 @@ class LabOrder(serializers.Serializer):
         return attrs
 
 
-class Order(LabOrder):
+class MerchantAccountView(serializers.ModelSerializer):
+    pending_checks = serializers.IntegerField(required=False, min_value=0, max_value=6)
+    in_use = serializers.BooleanField(read_only=True, default=False)
+
+    class Meta:
+        model = MerchantAccount
+        fields = [
+            "id",
+            "provider",
+            "label",
+            "currency",
+            "details",
+            "active",
+            "receipt_mode",
+            "pending_checks",
+            "in_use",
+        ]
+
+    def validate(self, attrs):
+        if self.instance:
+            allowed = {"label", "active", "receipt_mode", "pending_checks"}
+            if self.context.get("administrator") and not self.instance.in_use:
+                allowed.update({"currency", "details"})
+            if self.initial_data.keys() - allowed:
+                raise serializers.ValidationError(Errors.ACCOUNT_IMMUTABLE)
+            provider = self.instance.provider
+            currency = attrs.get("currency", self.instance.currency)
+        else:
+            if self.initial_data.keys() - attrs.keys():
+                raise serializers.ValidationError(Errors.UNKNOWN_ACCOUNT_FIELD)
+            provider = attrs["provider"]
+            currency = attrs.get("currency")
+        if provider == Provider.WISE and not currency:
+            raise serializers.ValidationError({"currency": Errors.WISE_CURRENCY})
+        if "details" not in attrs:
+            return attrs
+        details = FACTORIES[provider].account_details(data=attrs["details"])
+        if not details.is_valid():
+            raise serializers.ValidationError(
+                {
+                    "details": [
+                        f"{field} · {message}"
+                        for field, messages in details.errors.items()
+                        for message in messages
+                    ]
+                }
+            )
+        attrs.update(details=details.validated_data, external_id=details.external_id)
+        return attrs
+
+
+class MerchantSelection(serializers.Serializer):
+    merchant_id = serializers.PrimaryKeyRelatedField(
+        source="merchant",
+        pk_field=serializers.IntegerField(min_value=1, max_value=2**63 - 1),
+        queryset=Profile.objects.filter(role=Role.MERCHANT, user__is_active=True),
+    )
+
+
+class Order(LabOrder, MerchantSelection):
+    merchant_account_id = serializers.UUIDField(required=False)
     provider = serializers.ChoiceField(
-        choices=tuple(PAYMENT_PROVIDER_LABELS), default=Provider.MOCK
+        choices=tuple(MERCHANT_PROVIDER_LABELS), default=Provider.MOCK
     )
     fault_service = serializers.ChoiceField(
         choices=tuple(simulation.PAYMENT_SERVICES), allow_blank=True, default=""
@@ -91,10 +154,6 @@ class Order(LabOrder):
     currency = serializers.ChoiceField(choices=CURRENCIES)
     scenario = serializers.ChoiceField(
         choices=Scenario.values, default=Scenario.SUCCESS
-    )
-    merchant_id = serializers.PrimaryKeyRelatedField(
-        source="merchant",
-        queryset=Profile.objects.filter(role=Role.MERCHANT, user__is_active=True),
     )
 
 
@@ -203,6 +262,7 @@ class CounterpartyView(serializers.ModelSerializer):
 class PaymentView(serializers.ModelSerializer):
     buyer = CounterpartyView(read_only=True)
     merchant = CounterpartyView(read_only=True)
+    merchant_account_id = serializers.UUIDField(read_only=True)
 
     class Meta:
         model = Payment
@@ -218,6 +278,9 @@ class PaymentView(serializers.ModelSerializer):
             "provider_name",
             "requested_provider",
             "provider_route",
+            "merchant_account_id",
+            "provider_reference",
+            "provider_status",
             "charges",
             "checks",
             "created",
@@ -227,6 +290,10 @@ class PaymentView(serializers.ModelSerializer):
 
 
 class Callback(serializers.Serializer):
+    merchant_account_id = serializers.UUIDField(required=False)
+    provider = serializers.ChoiceField(
+        choices=tuple(MERCHANT_PROVIDER_LABELS), required=False
+    )
     event_id = serializers.UUIDField()
     payment_id = serializers.UUIDField()
     amount = serializers.IntegerField(min_value=1, max_value=10**12)

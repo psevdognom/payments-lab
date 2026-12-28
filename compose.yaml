@@ -12,6 +12,7 @@ x-app: &app
     MONGO_URL: mongodb://mongo:27017
     PSP_URL: http://psp:9000
     WEBHOOK_SECRET: ${WEBHOOK_SECRET:-change-this-local-lab-secret}
+    MERCHANT_API_SECRET: ${MERCHANT_API_SECRET:-change-this-local-merchant-secret}
     SENTRY_DSN: ${SENTRY_DSN:-}
     LOG_LEVEL: ${LOG_LEVEL:-INFO}
     SENTRY_LOG_LEVEL: ${SENTRY_LOG_LEVEL:-INFO}
@@ -92,6 +93,7 @@ services:
       LEDGER_PATH: /ledger/ledger.sqlite3
       CALLBACK_URL: http://web:8000/api/webhooks/psp/
       WEBHOOK_SECRET: ${WEBHOOK_SECRET:-change-this-local-lab-secret}
+      MERCHANT_API_SECRET: ${MERCHANT_API_SECRET:-change-this-local-merchant-secret}
       APP_SERVICE: psp
       SENTRY_DSN: ${SENTRY_DSN:-}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}

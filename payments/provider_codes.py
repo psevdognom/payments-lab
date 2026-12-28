@@ -12,13 +12,15 @@ class Provider(StrEnum):
 
 
 DEFAULT_TOPUP_PROVIDER = Provider.MOCK.value
-TOPUP_PROVIDER_LABELS = {
+MERCHANT_PROVIDER_LABELS = {
     Provider.MOCK: "Mock PSP",
     Provider.SKRILL: "Skrill",
     Provider.WISE: "Wise",
     Provider.PAYPAL: "PayPal",
     Provider.CRYPTO: "Crypto",
 }
+TOPUP_PROVIDER_LABELS = MERCHANT_PROVIDER_LABELS
+# Providers supported without a configured merchant account and as backups.
 PAYMENT_PROVIDER_LABELS = {
     k: v for k, v in TOPUP_PROVIDER_LABELS.items() if k != Provider.CRYPTO
 }
@@ -95,3 +97,9 @@ SKRILL_CHECKOUT = "/skrill/checkout"
 SKRILL_QUERY = "/skrill/app/query.pl"
 SKRILL_QUERY_ACTION = "status_trn"
 SKRILL_PAYEE = "merchant@example.invalid"
+
+PAYPAL_TOKEN = "/paypal/v1/oauth2/token"
+PAYPAL_CAPTURES = "/paypal/v2/payments/captures/{reference}"
+WISE_INCOMING = "/wise/2026Q4/incoming-transfers/{reference}"
+MOCK_RECEIPTS = "/mock/v1/receipts/{reference}"
+CRYPTO_DEPOSITS = "/crypto/v1/deposits/{reference}"

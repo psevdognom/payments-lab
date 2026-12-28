@@ -42,6 +42,7 @@ async function logout() {
       <RouterLink :to="{ name: 'monitor' }">{{ titles.monitor }}</RouterLink>
       <RouterLink v-if="administrator" :to="{ name: 'topupLab' }">{{ titles.topupLab }}</RouterLink>
       <RouterLink v-else-if="account?.role === Role.BUYER" :to="{ name: 'topups' }">{{ titles.topups }}</RouterLink>
+      <RouterLink v-if="administrator" :to="{ name: 'merchantAccounts' }">{{ titles.merchantAccounts }}</RouterLink>
       <RouterLink :to="{ name: 'statistics' }">{{ titles.statistics }}</RouterLink>
       <a v-if="administrator" href="/admin/">{{ common.admin }}</a>
       <RouterLink v-else-if="account" :to="{ name: 'profile' }">{{ titles.profile }}</RouterLink>

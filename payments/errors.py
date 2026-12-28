@@ -22,6 +22,19 @@ class ErrorCode(StrEnum):
 
 
 class Errors:
+    MERCHANT_SELECTION = (
+        "Выберите одного мерчанта. При сохранении укажите его ID в теле запроса."
+    )
+    UNKNOWN_ACCOUNT_FIELD = "Переданы недопустимые поля аккаунта."
+    ACCOUNT_IMMUTABLE = (
+        "Для других реквизитов, сервиса или валюты создайте новый аккаунт."
+    )
+    DUPLICATE_ACCOUNT = "Этот аккаунт сервиса уже подключён."
+    INVALID_MERCHANT_ACCOUNT = "Проверьте мерчанта, аккаунт, сервис и валюту платежа."
+    NO_MERCHANT_ACCOUNT = (
+        "Для выбранного сервиса или резерва нет активного аккаунта в этой валюте."
+    )
+    WISE_CURRENCY = "Для баланса Wise укажите валюту."
     DUPLICATE_SERVICES = "Для каждого сервиса укажите один вариант сбоя."
     NO_SERVICES = "Выберите хотя бы один сервис."
     INVALID_RESERVE = (

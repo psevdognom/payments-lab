@@ -1,6 +1,8 @@
 <script setup>
 import { onMounted, onScopeDispose, ref } from 'vue'
 import { request, session } from '../api'
+import { Role } from '../codes'
+import MerchantAccounts from '../components/MerchantAccounts.vue'
 import { titles, profileText } from '../messages/common'
 
 const account = ref()
@@ -62,4 +64,5 @@ async function save() {
     <p v-else-if="!error" role="status">{{ profileText.loading }}</p>
     <p v-if="error" class="errorlist" role="alert">{{ error }}</p>
   </section>
+  <MerchantAccounts v-if="account?.role === Role.MERCHANT && !session?.administrator" />
 </template>

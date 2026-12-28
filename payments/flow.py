@@ -17,7 +17,7 @@ FIELDS = frozenset("""
     affected done request_id job_id kind generation queue message_id entry_id step_id wallet_activity_id
     method route status_code duration_ms error_type delay_seconds due publish_after
     available_at duration_seconds requested_provider previous_provider
-    amount currency scenario provider provider_reference provider_status asset network units fault_service fault_mode broker_fault buyer_id merchant_id
+    amount currency scenario provider provider_reference provider_status asset network units merchant_account_id fault_service fault_mode broker_fault buyer_id merchant_id
     state from_state reason outcome event_id deliveries signature_valid attempt posts debits
     available_delta reserved_delta merchant_delta expires_at transfer_id confirmations required
     changed_fields scope idempotency action result remaining retry_after status error
@@ -57,7 +57,7 @@ def record(
             action=action,
             outcome=outcome,
             data=data,
-            created=created
+            created=created,
         )
 
     transaction.on_commit(persist, robust=True)
@@ -74,7 +74,7 @@ def accepted(operation, created, *, submitted_at=None, **details):
             at=submitted_at,
             method="POST",
             route="/api/payments/" if payment else "/api/topups/",
-            **details
+            **details,
         )
     record(
         operation,
@@ -92,7 +92,7 @@ def accepted(operation, created, *, submitted_at=None, **details):
             Action.PAYMENT_CREATED if payment else Action.TOPUP_CREATED,
             state=operation.state,
             buyer_id=operation.buyer_id,
-            **details
+            **details,
         )
 
 

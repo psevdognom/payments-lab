@@ -10,12 +10,14 @@ from decimal import Decimal
 from http import HTTPStatus
 
 from django.conf import settings
+from django.contrib.admin.models import ADDITION, CHANGE, LogEntry
 from django.contrib.postgres.expressions import ArraySubquery
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.views import LoginView, LogoutView
 from django.core.cache import cache
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import InvalidPage, Paginator
+from django.db import IntegrityError, transaction
 from django.db.models import Count, OuterRef, Q, Subquery, Sum
 from django.db.models.functions import JSONObject
 from django.http import FileResponse, Http404, JsonResponse
@@ -43,6 +45,7 @@ from . import (
     faults,
     flow,
     flow_report,
+    merchant_accounts,
     services,
     topups,
     wallet_activity,
@@ -56,6 +59,7 @@ from .models import (
     BrokerFault,
     FlowEvent,
     CURRENCIES,
+    MerchantAccount,
     Payment,
     Profile,
     Role,
@@ -65,13 +69,20 @@ from .models import (
     TopUpState,
     TopUpStep,
 )
-from .permissions import is_buyer, is_lab_admin
-from .provider_codes import PAYMENT_PROVIDER_LABELS, TOPUP_PROVIDER_LABELS
+from .permissions import is_buyer, is_lab_admin, is_merchant
+from .provider_codes import (
+    MERCHANT_PROVIDER_LABELS,
+    PAYMENT_PROVIDER_LABELS,
+    TOPUP_PROVIDER_LABELS,
+    Provider,
+)
 from .serializers import (
     AdminOrder,
     AdminTopUpOrder,
     BuyerSelection,
     Callback,
+    MerchantAccountView,
+    MerchantSelection,
     Order,
     OutageChanges,
     PaymentView,
@@ -80,7 +91,7 @@ from .serializers import (
     TopUpView,
     WalletDialogEvent,
 )
-from .statuses import CacheResult, FaultMode
+from .statuses import CacheResult, FaultMode, ReceiptMode
 from .throttles import MerchantThrottle
 
 log = logging.getLogger("payments.panel")
@@ -92,6 +103,11 @@ class HasPaymentAccess(BasePermission):
     def has_permission(self, request, view):
         user = request.user
         return is_lab_admin(user) or (user is not None and hasattr(user, "profile"))
+
+
+class CanManageMerchantAccounts(BasePermission):
+    def has_permission(self, request, view):
+        return is_lab_admin(request.user) or is_merchant(request.user)
 
 
 class HasTopUpAccess(BasePermission):
@@ -306,6 +322,15 @@ def statistics(request):
 @never_cache
 @login_required
 @require_GET
+def merchant_accounts_page(request):
+    if not is_lab_admin(request.user):
+        raise PermissionDenied
+    return spa_shell()
+
+
+@never_cache
+@login_required
+@require_GET
 def payment_diagnostics(request, payment_id):
     if not is_lab_admin(request.user):
         raise PermissionDenied
@@ -342,6 +367,116 @@ class ProfileAPIView(SPAAPIView):
         if not form.is_valid():
             return Response({"errors": form.errors}, status=HTTPStatus.BAD_REQUEST)
         return Response(account_data(save_profile(form)))
+
+
+class MerchantOptionsAPIView(SPAAPIView):
+    def get(self, request):
+        if not is_lab_admin(request.user):
+            raise PermissionDenied
+        return Response([account_data(item) for item in active_accounts(Role.MERCHANT)])
+
+
+def merchant_account_request(request):
+    """Keep the selected owner out of the writable account fields."""
+    reading = request.method in ("GET", "HEAD")
+    data = request.query_params if reading else request.data
+    if not is_lab_admin(request.user):
+        if "merchant_id" in request.query_params or (
+            isinstance(data, dict) and "merchant_id" in data
+        ):
+            raise PermissionDenied
+        return request.user.profile, data
+    if len(request.query_params.getlist("merchant_id")) > (1 if reading else 0):
+        raise ValidationError({"merchant_id": [Errors.MERCHANT_SELECTION]})
+    selection = MerchantSelection(data=data)
+    selection.is_valid(raise_exception=True)
+    merchant = selection.validated_data["merchant"]
+    return merchant, {key: value for key, value in data.items() if key != "merchant_id"}
+
+
+def save_merchant_account(request, merchant, data, account=None):
+    administrator = is_lab_admin(request.user)
+    form = MerchantAccountView(
+        account,
+        data=data,
+        partial=account is not None,
+        context={"administrator": administrator},
+    )
+    form.is_valid(raise_exception=True)
+    changed = [
+        field
+        for field, value in form.validated_data.items()
+        if field != "external_id"
+        and (account is None or getattr(account, field) != value)
+    ]
+    try:
+        with transaction.atomic():
+            saved = form.save(merchant=merchant)
+            if administrator and changed:
+                # Keep recipient data out of the Django admin change log.
+                LogEntry.objects.log_actions(
+                    user_id=request.user.pk,
+                    queryset=[saved],
+                    action_flag=CHANGE if account else ADDITION,
+                    change_message=(
+                        [{"changed": {"fields": changed}}]
+                        if account
+                        else [{"added": {}}]
+                    ),
+                )
+    except IntegrityError as error:
+        if (
+            getattr(getattr(error.__cause__, "diag", None), "constraint_name", None)
+            != "merchant_provider_external_id"
+        ):
+            raise
+        return Response(
+            {"detail": Errors.DUPLICATE_ACCOUNT}, status=HTTPStatus.CONFLICT
+        )
+    return Response(form.data, status=HTTPStatus.OK if account else HTTPStatus.CREATED)
+
+
+class MerchantAccountsAPIView(SPAAPIView):
+    permission_classes = [CanManageMerchantAccounts]
+
+    def get(self, request):
+        merchant, _ = merchant_account_request(request)
+        accounts = merchant_accounts.with_usage(merchant)
+        return Response(
+            {
+                "merchant_id": merchant.pk,
+                "accounts": MerchantAccountView(accounts, many=True).data,
+                "providers": MERCHANT_PROVIDER_LABELS,
+                "currencies": CURRENCIES,
+                "receipt_modes": dict(ReceiptMode.choices),
+                "networks": crypto.NETWORKS_BY_ASSET,
+            }
+        )
+
+    def post(self, request):
+        merchant, data = merchant_account_request(request)
+        return save_merchant_account(request, merchant, data)
+
+
+class MerchantAccountDetailAPIView(SPAAPIView):
+    permission_classes = [CanManageMerchantAccounts]
+
+    @transaction.atomic
+    def patch(self, request, account_id):
+        merchant, data = merchant_account_request(request)
+        account = get_object_or_404(
+            MerchantAccount.objects.select_for_update(),
+            pk=account_id,
+            merchant=merchant,
+        )
+        # Read usage after acquiring the lock. A concurrent payment may have
+        # committed while the lock was pending.
+        account.in_use = (
+            merchant_accounts.with_usage(merchant)
+            .values_list("in_use", flat=True)
+            .get(pk=account_id)
+        )
+        return save_merchant_account(request, merchant, data, account)
 
 
 def monitor_page(request, rows, search_field):
@@ -387,7 +522,7 @@ class MonitorAPIView(SPAAPIView):
         return Response(
             {
                 **monitor_summary(page, State),
-                "providers": PAYMENT_PROVIDER_LABELS,
+                "providers": MERCHANT_PROVIDER_LABELS,
                 "payments": [
                     {
                         **PaymentView(payment).data,
@@ -482,6 +617,19 @@ class PanelAPIView(SPAAPIView):
     def get(self, request):
         administrator = is_lab_admin(request.user)
         can_create = administrator or is_buyer(request.user)
+        merchants = (
+            [
+                merchant_accounts.public_options(item)
+                for item in active_accounts(Role.MERCHANT).prefetch_related(
+                    "provider_accounts"
+                )
+            ]
+            if can_create
+            else []
+        )
+        crypto_enabled = any(
+            item["accounts"].get(Provider.CRYPTO) for item in merchants
+        )
         rows = visible_payments(request.user)
         page = (
             payment_page(ordered_payments(rows), request.query_params.get("page", 1))
@@ -503,7 +651,11 @@ class PanelAPIView(SPAAPIView):
                     else None
                 ),
                 "scenarios": dict(Scenario.choices),
-                "providers": PAYMENT_PROVIDER_LABELS,
+                "providers": (
+                    MERCHANT_PROVIDER_LABELS
+                    if crypto_enabled
+                    else PAYMENT_PROVIDER_LABELS
+                ),
                 "fault_services": faults.PAYMENT_SERVICES,
                 "fault_modes": dict(FaultMode.choices),
                 "states": dict(State.choices),
@@ -514,14 +666,7 @@ class PanelAPIView(SPAAPIView):
                     if administrator
                     else []
                 ),
-                "merchants": (
-                    [
-                        {"id": item.pk, "display_name": item.display_name}
-                        for item in active_accounts(Role.MERCHANT)
-                    ]
-                    if can_create
-                    else []
-                ),
+                "merchants": merchants,
             }
         )
 
@@ -792,6 +937,8 @@ def conflict_response(error, order, started):
                 "fault_mode",
             )
         }
+        if isinstance(operation, Payment):
+            detail["requested_account_id"] = order.get("merchant_account_id")
         detail["provider_route"] = (
             [order["provider"], *order["fallback_providers"]]
             if order.get("fallback_providers")
@@ -899,6 +1046,10 @@ class PaymentsAPIView(APIView):
         try:
             payment, created = services.create_payment(
                 key, submitted_at=started, **order
+            )
+        except merchant_accounts.InvalidAccount as error:
+            return Response(
+                {"merchant_account_id": [str(error)]}, status=HTTPStatus.BAD_REQUEST
             )
         except balances.InsufficientFunds as error:
             log_event(log, logging.INFO, *Events.PAYMENT_INSUFFICIENT_FUNDS)
@@ -1135,6 +1286,8 @@ class PaymentDetailAPIView(APIView):
             pk=payment_id,
         )
         data = PaymentView(payment).data
+        if payment.merchant_account_id:
+            data["merchant_account_label"] = payment.merchant_account.label
         fields = ["state", "reason", "created"]
         if is_lab_admin(request.user) or payment.buyer_id == request.user.profile.pk:
             fields.append("buyer_balance_after")

@@ -8,7 +8,7 @@ from django.utils import timezone
 from infrastructure.messages import Events
 from infrastructure.observability import log_event
 
-from . import balances, faults, flow, gateway
+from . import balances, faults, flow, gateway, merchant_accounts
 from .errors import Errors
 from .flow_codes import Action, FlowOutcome, Node
 from .messages import PaymentText
@@ -51,7 +51,7 @@ def _validate_transition(payment, state):
         generation=payment.generation,
         from_state=str(payment.state),
         to_state=str(state),
-        reason=reason
+        reason=reason,
     )
     raise Conflict(reason)
 
@@ -93,7 +93,7 @@ def record(payment, state, reason, *, source=Node.WORKER):
             generation=payment.generation,
             state=str(state),
             reason=reason,
-            entry_id=entry.pk
+            entry_id=entry.pk,
         )
     )
 
@@ -120,13 +120,15 @@ def create_payment(
     buyer,
     merchant,
     provider=Provider.MOCK,
+    merchant_account_id=None,
     fallback_providers=(),
     initiated_by_id=None,
     fault_service="",
     fault_mode="",
-    submitted_at=None
+    submitted_at=None,
 ):
     values = dict(
+        requested_account_id=merchant_account_id,
         amount=amount,
         currency=currency,
         scenario=scenario,
@@ -149,13 +151,18 @@ def create_payment(
         getattr(payment, field) != value for field, value in values.items()
     ):
         raise Conflict(Errors.KEY_CONFLICT, payment)
+    if created:
+        merchant_accounts.bind_accounts(payment)
     flow.accepted(
         payment,
         created,
         submitted_at=submitted_at,
         merchant_id=merchant.pk,
+        merchant_account_id=(
+            str(payment.merchant_account_id) if payment.merchant_account_id else None
+        ),
         provider=provider,
-        **values
+        **values,
     )
     if created:
         balances.reserve(payment)
@@ -207,7 +214,7 @@ def claim(job_id):
             job_id=job.pk,
             payment_id=str(payment.pk),
             generation=job.generation,
-            job_kind=job.kind
+            job_kind=job.kind,
         )
         return None
     if not faults.prepare_provider(job, payment):
@@ -270,10 +277,14 @@ def finish(payment_id, generation, action, result):
             *Events.PAYMENT_RESULT_STALE,
             payment_id=str(payment.pk),
             generation=generation,
-            action=action
+            action=action,
         )
         return
     invalidate(payment)
+    if result.provider_reference:
+        payment.provider_reference = result.provider_reference
+    if result.provider_status:
+        payment.provider_status = result.provider_status
     if result.outcome in FINAL:
         record(payment, result.outcome, result.reason)
         return
@@ -332,6 +343,10 @@ def accept_event(data):
     payment = Payment.objects.select_for_update().get(pk=data["payment_id"])
     if payment.amount != data["amount"] or payment.currency != data["currency"]:
         raise Conflict(Errors.PSP_DETAILS_MISMATCH)
+    if payment.merchant_account_id != data.get("merchant_account_id") or (
+        payment.merchant_account_id and data.get("provider") != payment.provider
+    ):
+        raise Conflict(Errors.PSP_DETAILS_MISMATCH)
     receipt, fresh = Receipt.objects.get_or_create(
         event_id=data["event_id"],
         defaults={
@@ -361,13 +376,18 @@ def accept_event(data):
                 *Events.WEBHOOK_DUPLICATE,
                 payment_id=str(payment.pk),
                 event_id=str(receipt.event_id),
-                attempt=receipt.deliveries
+                attempt=receipt.deliveries,
             )
         )
         return False
     if payment.state in FINAL:
         if payment.state != data["state"]:
             _validate_transition(payment, data["state"])
+    elif payment.merchant_account_id:
+        # Even a signed, early webhook is only a hint. Keep the recovery job
+        # and the reservation until a separate receipt lookup confirms credit.
+        if payment.state == State.UNKNOWN:
+            reconcile(payment.pk)
     else:
         invalidate(payment, Node.WEB)
         record(
@@ -381,7 +401,7 @@ def accept_event(data):
             *Events.WEBHOOK_ACCEPTED,
             payment_id=str(payment.pk),
             event_id=str(receipt.event_id),
-            state=str(data["state"])
+            state=str(data["state"]),
         )
     )
     return True

@@ -289,14 +289,8 @@ def report(operation, cursor):
             "provider_name": operation.provider_name,
             "fault_service": operation.fault_service,
             "fault_mode": operation.fault_mode,
-            **(
-                {}
-                if payment
-                else {
-                    "provider_reference": operation.provider_reference,
-                    "provider_status": operation.provider_status,
-                }
-            ),
+            "provider_reference": operation.provider_reference,
+            "provider_status": operation.provider_status,
             **(
                 {"crypto_asset": invoice.asset, "crypto_network": invoice.network}
                 if invoice
